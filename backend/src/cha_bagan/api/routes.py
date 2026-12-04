@@ -209,6 +209,11 @@ def get_obs_health() -> dict[str, Any]:
     return service.get_obs_health()
 
 
+@router.get("/health/db")
+def get_db_health() -> dict[str, Any]:
+    return service.get_store().ping()
+
+
 @router.get("/calibration")
 def get_calibration() -> dict[str, Any]:
     return service.get_calibration_report()
