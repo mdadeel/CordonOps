@@ -8,6 +8,7 @@ services:
     objective: 0.999          # 99.9%
     window_days: 30
     budgeting_method: occurrences   # occurrences | timeslices (Part II, R8)
+    min_requests: 50
   ledger-service:
     edge_path: true
     measured_at: gateway-edge

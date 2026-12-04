@@ -13,7 +13,8 @@ from cha_bagan.core.ports import Reasoning
 
 
 def build_reasoning_adapter(store: SqliteStore | None = None) -> Reasoning:
-    kind = os.getenv("REASONING_ADAPTER", "rules").lower()
+    state_kind = store.get_state("reasoning_adapter") if store is not None else None
+    kind = str(state_kind or os.getenv("REASONING_ADAPTER", "rules")).lower()
     if kind == "llm":
         return OllamaReasoning(cache=store)
     if kind == "fault":

@@ -47,6 +47,8 @@ class FixtureScenario:
         """Read a compact fixture file and build every record it contains."""
         raw = json.loads(Path(path).read_text(encoding="utf-8"))
         window = Window(_ts(raw["window"]["start"]), _ts(raw["window"]["end"]))
+        if "request_observations" not in raw:
+            return cls._load_advanced(raw, window)
         table = raw["request_observations"]
         observations = [
             from_fixture_row(table["columns"], row, n, window.start)
@@ -92,6 +94,163 @@ class FixtureScenario:
             for s in raw["trace_spans"]
         ]
         changes = [_revision(r) for r in raw["config_revisions"]]
+        letter = str(raw.get("scenario", "?"))
+        return cls(letter, raw, window, observations, metrics, logs, spans, changes)
+
+    @classmethod
+    def _load_advanced(cls, raw: dict[str, Any], window: Window) -> FixtureScenario:
+        """Load Part II advanced scenarios (I–Q) with cumulative counters, OTLP logs/traces, and change_events."""
+        from datetime import UTC
+
+        def _otlp_attrs(attrs: list[dict[str, Any]]) -> dict[str, str]:
+            out: dict[str, str] = {}
+            for item in attrs:
+                val = item.get("value") or {}
+                out[str(item.get("key", ""))] = str(
+                    val.get("stringValue", val.get("intValue", val.get("boolValue", "")))
+                )
+            return out
+
+        metrics: list[MetricSeries] = []
+        observations: list[RequestObservation] = []
+        obs_idx = 0
+
+        edge_totals: list[tuple[dict[str, str], float]] = []
+        for idx, c in enumerate(raw.get("counters", []), start=1):
+            vals = c.get("values") or []
+            labels = {str(k): str(v) for k, v in (c.get("labels") or {}).items()}
+            is_gauge = c.get("type") == "gauge"
+            if is_gauge:
+                non_null = [v for v in vals if v is not None]
+                total = float(non_null[-1]) if non_null else 0.0
+            else:
+                total = 0.0
+                prev: float | None = None
+                for v in vals:
+                    if v is None:
+                        continue
+                    cur = float(v)
+                    if prev is not None:
+                        total += cur - prev if cur >= prev else cur
+                    prev = cur
+            metrics.append(
+                MetricSeries(
+                    id=f"M-{idx:03d}",
+                    name=str(c["name"]),
+                    labels=labels,
+                    window_start=window.start,
+                    window_end=window.end,
+                    value=total,
+                )
+            )
+            if (
+                c["name"] == "istio_requests_total"
+                and labels.get("reporter") == "destination"
+                and labels.get("destination_service") == "payments-api"
+                and total > 0
+            ):
+                edge_totals.append((labels, total))
+
+        # Materialize proportional RequestObservation rows for the edge service (payments-api)
+        sum_edge = sum(t for _, t in edge_totals) or 1.0
+        target_rows = min(int(sum_edge), 2000)
+        for labels, total in edge_totals:
+            code = int(labels.get("response_code", "200") or 200)
+            outcome = "error" if code >= 500 else "success"
+            route = labels.get("route", "/v1/payments/charge")
+            n_rows = max(1, round((total / sum_edge) * target_rows))
+            for _ in range(n_rows):
+                obs_idx += 1
+                observations.append(
+                    RequestObservation(
+                        id=f"REQ-{obs_idx:05d}",
+                        timestamp=window.start,
+                        route=route,
+                        service="payments-api",
+                        outcome=outcome,
+                        attempt_number=1,
+                        is_canary=False,
+                        mesh_rejected=labels.get("response_flags") == "RL",
+                        latency_ms=40 if outcome == "success" else 500,
+                    )
+                )
+
+        logs: list[LogLine] = []
+        log_idx = 0
+        for rl in (raw.get("otlp", {}).get("logs", {}).get("resourceLogs") or []):
+            r_attrs = _otlp_attrs((rl.get("resource") or {}).get("attributes") or [])
+            svc = r_attrs.get("service.name", "payments-api")
+            for sl in rl.get("scopeLogs") or []:
+                for rec in sl.get("logRecords") or []:
+                    log_idx += 1
+                    attrs = _otlp_attrs(rec.get("attributes") or [])
+                    ns = int(rec.get("timeUnixNano") or 0)
+                    ts = datetime.fromtimestamp(ns / 1e9, tz=UTC) if ns else window.end
+                    body = (rec.get("body") or {}).get("stringValue", "")
+                    logs.append(
+                        LogLine(
+                            id=f"LOG-{log_idx:03d}",
+                            timestamp=ts,
+                            service=svc,
+                            level=str(rec.get("severityText", "INFO")),
+                            message=str(body),
+                            trace_id=rec.get("traceId") or None,
+                            response_flags=attrs.get("response_flags"),
+                            upstream_cluster=attrs.get("upstream_cluster"),
+                            request_id=attrs.get("request_id"),
+                            reporter=attrs.get("reporter"),
+                        )
+                    )
+
+        spans: list[TraceSpan] = []
+        span_idx = 0
+        kind_map = {1: "INTERNAL", 2: "SERVER", 3: "CLIENT", 4: "PRODUCER", 5: "CONSUMER"}
+        for rs in (raw.get("otlp", {}).get("traces", {}).get("resourceSpans") or []):
+            r_attrs = _otlp_attrs((rs.get("resource") or {}).get("attributes") or [])
+            svc = r_attrs.get("service.name", "payments-api")
+            for ss in rs.get("scopeSpans") or []:
+                for sp in ss.get("spans") or []:
+                    span_idx += 1
+                    attrs = _otlp_attrs(sp.get("attributes") or [])
+                    code = int((sp.get("status") or {}).get("code", 0))
+                    spans.append(
+                        TraceSpan(
+                            id=f"SPAN-{span_idx:03d}",
+                            trace_id=str(sp.get("traceId", "")),
+                            span_id=str(sp.get("spanId", "")),
+                            parent_span_id=sp.get("parentSpanId") or None,
+                            service=svc,
+                            span_kind=kind_map.get(int(sp.get("kind", 2)), "SERVER"),
+                            status_code="ERROR" if code == 2 else "OK",
+                            attributes=attrs,
+                        )
+                    )
+
+        changes: list[ConfigRevision] = []
+        for idx, ev in enumerate(raw.get("change_events", []), start=1):
+            msg = str(ev.get("message") or ev.get("event") or ev.get("source") or "change")
+            sha = str(ev.get("sha") or ev.get("revision") or f"chg-{idx:03d}")
+            changes.append(
+                ConfigRevision(
+                    id=f"CHG-{idx:03d}",
+                    repository=str(ev.get("repo") or ev.get("app") or "infra/mesh"),
+                    path=str(ev.get("path") or ev.get("app") or "infra/mesh"),
+                    object_kind=str(ev.get("source", "git")),
+                    object_name=str(ev.get("app") or ev.get("path") or "payments-api"),
+                    field=str(ev.get("field") or ev.get("event") or "config"),
+                    previous_value=str(ev.get("previous", "")),
+                    current_value=str(ev.get("current", "")),
+                    commit_sha=sha,
+                    author=str(ev.get("author") or ev.get("initiated_by") or "unknown"),
+                    committed_at=_ts(ev["at"]),
+                    message=msg,
+                    is_emergency="EMERGENCY-" in msg,
+                    merged_by=ev.get("merged_by"),
+                    signed=ev.get("signed"),
+                    source=str(ev.get("source", "git")),
+                )
+            )
+
         letter = str(raw.get("scenario", "?"))
         return cls(letter, raw, window, observations, metrics, logs, spans, changes)
 

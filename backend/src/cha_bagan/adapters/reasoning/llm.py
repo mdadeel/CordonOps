@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from collections.abc import Mapping, Sequence
 from typing import TypeVar
 
@@ -23,6 +24,11 @@ from cha_bagan.adapters.reasoning.guardrails import (
 from cha_bagan.core.domain import LogLine, TraceSpan
 
 TModel = TypeVar("TModel", bound=BaseModel)
+MAX_PROMPT_CHARS = 2400  # ~600-750 tokens, keeping total call <800 tokens
+
+
+def _bound_prompt(prompt: str) -> str:
+    return prompt[:MAX_PROMPT_CHARS]
 
 
 class OllamaReasoning:
@@ -47,6 +53,7 @@ class OllamaReasoning:
         schema: type[TModel],
         known_evidence_ids: Sequence[str] | None = None,
     ) -> dict[str, object]:
+        prompt = _bound_prompt(prompt)
         cache_key = hashlib.sha256(f"{self.model}:{prompt}".encode()).hexdigest()
         if self.cache is not None:
             cached = self.cache.get_ai_cache(cache_key)
@@ -60,6 +67,7 @@ class OllamaReasoning:
                 "prompt": prompt,
                 "format": "json",
                 "stream": False,
+                "options": {"num_predict": 256},
             },
             timeout=self.timeout,
         )
@@ -116,3 +124,86 @@ class OllamaReasoning:
             f"Context: {json.dumps(dict(incident_context), default=str)}"
         )
         return self._call_ollama(prompt, NarrativeOutput, known)
+
+
+class FreeTierLLMReasoning(OllamaReasoning):
+    """Cloud free-tier Reasoning adapter (Groq or Gemini) with SQLite cache and <800-token cap."""
+
+    def __init__(
+        self,
+        *,
+        provider: str | None = None,
+        api_key: str | None = None,
+        model: str | None = None,
+        timeout: float = 15.0,
+        cache: SqliteStore | None = None,
+    ) -> None:
+        groq_key = os.getenv("GROQ_API_KEY", "")
+        gemini_key = os.getenv("GEMINI_API_KEY", "")
+        resolved_provider = (provider or ("groq" if groq_key else "gemini")).lower()
+        resolved_key = api_key or (groq_key if resolved_provider == "groq" else gemini_key)
+        resolved_model = model or (
+            "llama-3.1-8b-instant" if resolved_provider == "groq" else "gemini-2.0-flash"
+        )
+        super().__init__(model=resolved_model, timeout=timeout, cache=cache)
+        self.provider = resolved_provider
+        self.api_key = resolved_key
+
+    def _call_ollama(
+        self,
+        prompt: str,
+        schema: type[TModel],
+        known_evidence_ids: Sequence[str] | None = None,
+    ) -> dict[str, object]:
+        prompt = _bound_prompt(prompt)
+        cache_key = hashlib.sha256(f"{self.provider}:{self.model}:{prompt}".encode()).hexdigest()
+        if self.cache is not None:
+            cached = self.cache.get_ai_cache(cache_key)
+            if cached is not None:
+                return cached
+
+        if self.provider == "groq":
+            resp = httpx.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={"Authorization": f"Bearer {self.api_key}"},
+                json={
+                    "model": self.model,
+                    "messages": [{"role": "user", "content": prompt}],
+                    "response_format": {"type": "json_object"},
+                    "max_tokens": 256,
+                    "temperature": 0.1,
+                },
+                timeout=self.timeout,
+            )
+            resp.raise_for_status()
+            raw_text = resp.json()["choices"][0]["message"]["content"]
+        else:
+            resp = httpx.post(
+                f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent",
+                params={"key": self.api_key},
+                json={
+                    "contents": [{"parts": [{"text": prompt}]}],
+                    "generationConfig": {
+                        "responseMimeType": "application/json",
+                        "maxOutputTokens": 256,
+                        "temperature": 0.1,
+                    },
+                },
+                timeout=self.timeout,
+            )
+            resp.raise_for_status()
+            raw_text = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+
+        parsed = parse_json_output(raw_text)
+        try:
+            validated = schema.model_validate(parsed)
+        except ValidationError as exc:
+            raise GuardrailViolation("output", f"schema validation failed: {exc}") from exc
+
+        data = validated.model_dump()
+        if "evidence_ids" in data and known_evidence_ids is not None:
+            check_evidence_ids(data["evidence_ids"], known_evidence_ids)
+
+        if self.cache is not None:
+            self.cache.set_ai_cache(cache_key, self.model, data)
+        return data

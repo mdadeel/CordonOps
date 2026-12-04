@@ -4,6 +4,7 @@ import { Approvals } from './pages/Approvals'
 import { Budget } from './pages/Budget'
 import { IncidentDetail } from './pages/IncidentDetail'
 import { IncidentList } from './pages/IncidentList'
+import { Scorecard } from './pages/Scorecard'
 
 export default function App() {
   const path = useRoute()
@@ -27,6 +28,13 @@ export default function App() {
     return (
       <Shell active="budget">
         <Budget />
+      </Shell>
+    )
+  }
+  if (path === '/scorecard') {
+    return (
+      <Shell active="scorecard">
+        <Scorecard />
       </Shell>
     )
   }

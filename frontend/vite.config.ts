@@ -9,5 +9,11 @@ export default defineConfig({
     host: '0.0.0.0',
     // Live previews are served from *.e2b.app hosts; without this Vite returns 403.
     allowedHosts: ['.e2b.app', 'localhost'],
+    proxy: {
+      '/api': {
+        target: 'http://127.0.0.1:8001',
+        changeOrigin: true,
+      },
+    },
   },
 })

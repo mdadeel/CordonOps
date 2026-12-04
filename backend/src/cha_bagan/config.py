@@ -86,6 +86,7 @@ class ServiceSlo(_Strict):
     objective: float
     window_days: int = Field(gt=0)
     budgeting_method: Literal["occurrences", "timeslices"] = "occurrences"
+    min_requests: int = Field(default=50, ge=1)
 
     @field_validator("objective")
     @classmethod

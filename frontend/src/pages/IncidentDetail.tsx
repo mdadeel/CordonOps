@@ -1,4 +1,13 @@
-import { useApprovals, useIncident, useSample } from '../api/queries'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useState } from 'react'
+import {
+  ApiError,
+  approveIncident,
+  closeIncident,
+  executeIncident,
+  verifyIncident,
+} from '../api/client'
+import { useApprovals, useAuditLogs, useIncident, useSample } from '../api/queries'
 import {
   Badge,
   Button,
@@ -13,7 +22,7 @@ import {
   Td,
   Th,
 } from '../components/ui'
-import { fmtBurn, fmtInt, fmtLocal, fmtOptionalLocal, fmtPct, fmtUtc } from '../lib/format'
+import { fmtBurn, fmtInt, fmtLocal, fmtPct, fmtUtc } from '../lib/format'
 import { EVIDENCE_KIND_LABEL, guardLabel, modeLabel } from '../lib/labels'
 import type { Attribution, Chain, Incident } from '../types'
 
@@ -194,9 +203,69 @@ function EvidencePanel({ attribution }: { attribution: Attribution | null }) {
 }
 
 export function IncidentDetail({ id }: { id: string }) {
+  const qc = useQueryClient()
   const { data: incident, isPending, isError } = useIncident(id)
   const { data: approvals } = useApprovals()
   const { data: sample } = useSample()
+  const { data: auditEvents } = useAuditLogs(50)
+
+  const [idemKey] = useState(() => `exec-${id}-${Date.now()}`)
+  const [causeReverted, setCauseReverted] = useState(true)
+  const [symptomCleared, setSymptomCleared] = useState(true)
+  const [conflict, setConflict] = useState<{ code: string; message: string } | null>(null)
+  const [replayNote, setReplayNote] = useState<string | null>(null)
+
+  const invalidate = () => {
+    void qc.invalidateQueries({ queryKey: ['incident', id] })
+    void qc.invalidateQueries({ queryKey: ['incidents'] })
+    void qc.invalidateQueries({ queryKey: ['approvals'] })
+    void qc.invalidateQueries({ queryKey: ['audit-logs'] })
+  }
+
+  const onActionError = (err: unknown) => {
+    if (err instanceof ApiError) {
+      setConflict({ code: err.code ?? `HTTP_${err.status}`, message: err.message })
+    } else {
+      setConflict({ code: 'ERROR', message: String(err) })
+    }
+  }
+
+  const approveMut = useMutation({
+    mutationFn: () => approveIncident(id),
+    onSuccess: () => {
+      setConflict(null)
+      invalidate()
+    },
+    onError: onActionError,
+  })
+
+  const executeMut = useMutation({
+    mutationFn: () => executeIncident(id, idemKey),
+    onSuccess: (res) => {
+      setConflict(null)
+      setReplayNote(res.replayed ? `Idempotent replay (200) — key ${idemKey} already executed once.` : `Executed cleanly (key ${idemKey}).`)
+      invalidate()
+    },
+    onError: onActionError,
+  })
+
+  const verifyMut = useMutation({
+    mutationFn: () => verifyIncident(id, { cause_reverted: causeReverted, symptom_cleared: symptomCleared }),
+    onSuccess: () => {
+      setConflict(null)
+      invalidate()
+    },
+    onError: onActionError,
+  })
+
+  const closeMut = useMutation({
+    mutationFn: () => closeIncident(id),
+    onSuccess: () => {
+      setConflict(null)
+      invalidate()
+    },
+    onError: onActionError,
+  })
 
   if (isPending) return <EmptyState>Loading incident…</EmptyState>
   if (isError) return <EmptyState>The incident could not be loaded.</EmptyState>
@@ -299,34 +368,124 @@ export function IncidentDetail({ id }: { id: string }) {
           </Panel>
 
           <Panel id="audit" title="Audit record">
-            {incident.audit ? (
-              <p className="break-words font-mono text-xs leading-relaxed text-slate-800">{incident.audit}</p>
-            ) : (
-              <p className="text-sm text-slate-500">No refusal or replay has been recorded for this incident.</p>
+            {incident.audit && (
+              <p className="mb-3 break-words font-mono text-xs leading-relaxed text-slate-800">{incident.audit}</p>
             )}
+            {(() => {
+              const events = (auditEvents ?? []).filter((ev) => ev.entity_id === incident.id)
+              if (events.length === 0) {
+                return <p className="text-sm text-slate-500">No audit events recorded for this incident yet.</p>
+              }
+              return (
+                <ul className="divide-y divide-slate-100 text-xs">
+                  {events.map((ev) => (
+                    <li key={ev.id} className="flex items-center justify-between gap-2 py-2">
+                      <div>
+                        <span className="font-mono font-medium text-slate-900">{ev.event_type}</span>{' '}
+                        <span className="text-slate-500">by {ev.actor}</span>
+                        {ev.note && <span className="ml-2 font-mono text-slate-600">{ev.note}</span>}
+                      </div>
+                      <span className="shrink-0 text-slate-400">{fmtLocal(ev.timestamp)}</span>
+                    </li>
+                  ))}
+                </ul>
+              )
+            })()}
           </Panel>
         </div>
 
         <aside className="space-y-6">
-          <Panel id="action" title="Proposed action" description="Actions are approved by a person, through the API.">
-            {approval ? (
-              <div className="space-y-3">
-                <p className="text-sm font-medium text-slate-900">{approval.action}</p>
-                <p className="font-mono text-xs text-slate-500">{approval.target}</p>
-                <dl>
-                  <Field label="Blocked by">{guardLabel(approval.chain.guard)}</Field>
-                  <Field label="Retry after">{fmtOptionalLocal(approval.retryAt)}</Field>
-                </dl>
-                <Button disabled title="Approval is recorded by the API, which is not connected yet.">
-                  Approve
-                </Button>
-                <p className="text-xs text-slate-500">
-                  Approval is not available in this build. The API will record it with the approver and time.
-                </p>
+          {(incident.injectionHits?.length || incident.guardrailBlock || incident.fallbackReason) && (
+            <Panel id="guardrails" title="AI & Guardrail Defense">
+              <div className="space-y-2 text-xs">
+                {incident.injectionHits && incident.injectionHits.length > 0 && (
+                  <div className="rounded border border-red-300 bg-red-50 p-2.5 text-red-900">
+                    <p className="font-semibold">INJECTION_BLOCKED</p>
+                    <p>Caught hostile payload: {incident.injectionHits.join(', ')}</p>
+                  </div>
+                )}
+                {incident.guardrailBlock?.blocked && (
+                  <div className="rounded border border-amber-300 bg-amber-50 p-2.5 text-amber-900">
+                    <p className="font-semibold">
+                      Guardrail [{incident.guardrailBlock.guardrail_layer}] · {incident.guardrailBlock.reason_code}
+                    </p>
+                    <p>{incident.guardrailBlock.reason_text}</p>
+                  </div>
+                )}
+                {incident.fallbackReason && (
+                  <p className="text-slate-600">Fallback to deterministic rules: {incident.fallbackReason}</p>
+                )}
               </div>
-            ) : (
-              <EmptyState>No action is proposed for this incident.</EmptyState>
-            )}
+            </Panel>
+          )}
+
+          <Panel id="action" title="Remediation & Verification" description="Human-approved execution, idempotency, and two-stage verify.">
+            <div className="space-y-3">
+              {conflict && (
+                <div className="rounded border border-red-300 bg-red-50 p-3 text-xs text-red-900">
+                  <p className="font-mono font-semibold">409 {conflict.code}</p>
+                  <p className="mt-1">{conflict.message}</p>
+                </div>
+              )}
+              {replayNote && (
+                <div className="rounded border border-sky-200 bg-sky-50 p-2.5 text-xs text-sky-900">
+                  {replayNote}
+                </div>
+              )}
+              {approval && (
+                <dl>
+                  <Field label="Action">{approval.action}</Field>
+                  <Field label="Target">{approval.target}</Field>
+                </dl>
+              )}
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  disabled={approveMut.isPending || incident.approvalGranted}
+                  onClick={() => approveMut.mutate()}
+                >
+                  {incident.approvalGranted ? 'Approved' : 'Approve'}
+                </Button>
+                <Button
+                  disabled={executeMut.isPending}
+                  onClick={() => executeMut.mutate()}
+                >
+                  Execute
+                </Button>
+              </div>
+              <div className="space-y-2 border-t border-slate-200 pt-3 text-xs">
+                <p className="font-medium text-slate-700">Two-stage verification</p>
+                <label className="flex items-center gap-2 text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={causeReverted}
+                    onChange={(e) => setCauseReverted(e.target.checked)}
+                  />
+                  Cause reverted
+                </label>
+                <label className="flex items-center gap-2 text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={symptomCleared}
+                    onChange={(e) => setSymptomCleared(e.target.checked)}
+                  />
+                  Symptom cleared
+                </label>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <Button
+                    disabled={verifyMut.isPending}
+                    onClick={() => verifyMut.mutate()}
+                  >
+                    Verify recovery
+                  </Button>
+                  <Button
+                    disabled={closeMut.isPending || incident.status === 'RESOLVED'}
+                    onClick={() => closeMut.mutate()}
+                  >
+                    {incident.status === 'RESOLVED' ? 'Closed' : 'Close incident'}
+                  </Button>
+                </div>
+              </div>
+            </div>
           </Panel>
 
           <Panel id="facts" title="Record">

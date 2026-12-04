@@ -1,14 +1,17 @@
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
-import { useSample } from '../api/queries'
+import { resetDemo, setKillSwitch, setReasoningAdapter, type ReasoningMode } from '../api/client'
+import { useKillSwitch, useReasoningAdapter, useSample } from '../api/queries'
 import { fmtPct } from '../lib/format'
 import { navigate } from '../lib/route'
 
-type NavKey = 'incidents' | 'approvals' | 'budget'
+type NavKey = 'incidents' | 'approvals' | 'budget' | 'scorecard'
 
 const NAV: { key: NavKey; label: string; path: string }[] = [
   { key: 'incidents', label: 'Incidents', path: '/incidents' },
   { key: 'approvals', label: 'Approvals', path: '/approvals' },
   { key: 'budget', label: 'Error budget', path: '/budget' },
+  { key: 'scorecard', label: 'Scorecard', path: '/scorecard' },
 ]
 
 function NavLink({ item, current }: { item: (typeof NAV)[number]; current: boolean }) {
@@ -32,7 +35,36 @@ function NavLink({ item, current }: { item: (typeof NAV)[number]; current: boole
 }
 
 export function Shell({ active, children }: { active: NavKey; children: ReactNode }) {
+  const qc = useQueryClient()
   const { data: sample } = useSample()
+  const { data: ks } = useKillSwitch()
+  const { data: reasoning } = useReasoningAdapter()
+
+  const toggleKs = useMutation({
+    mutationFn: (next: boolean) => setKillSwitch(next),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['kill-switch'] })
+      void qc.invalidateQueries({ queryKey: ['incidents'] })
+    },
+  })
+
+  const switchMode = useMutation({
+    mutationFn: (mode: ReasoningMode) => setReasoningAdapter(mode),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['reasoning-adapter'] })
+    },
+  })
+
+  const doReset = useMutation({
+    mutationFn: () => resetDemo(),
+    onSuccess: () => {
+      void qc.invalidateQueries()
+    },
+  })
+
+  const ksActive = Boolean(ks?.active)
+  const mode = reasoning?.mode ?? 'rules'
+
   return (
     <div className="flex min-h-full flex-col md:flex-row">
       <a
@@ -57,7 +89,44 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
             ))}
           </ul>
         </nav>
-        <p className="border-t border-slate-200 px-5 py-3 text-xs text-slate-500">Sample data, not live</p>
+        <div className="space-y-3 border-t border-slate-200 px-4 py-3 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-medium text-slate-700">Kill switch</span>
+            <button
+              type="button"
+              onClick={() => toggleKs.mutate(!ksActive)}
+              disabled={toggleKs.isPending}
+              className={`rounded px-2 py-1 font-mono text-[11px] font-medium ${
+                ksActive
+                  ? 'bg-red-600 text-white hover:bg-red-700'
+                  : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              {ksActive ? 'ACTIVE' : 'ARMED'}
+            </button>
+          </div>
+          <label className="block space-y-1">
+            <span className="font-medium text-slate-700">AI / Guardrail mode</span>
+            <select
+              value={mode}
+              disabled={switchMode.isPending}
+              onChange={(e) => switchMode.mutate(e.target.value as ReasoningMode)}
+              className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800"
+            >
+              <option value="rules">rules (deterministic)</option>
+              <option value="llm">llm (bounded + fallback)</option>
+              <option value="fault">fault (Test AI Guardrails)</option>
+            </select>
+          </label>
+          <button
+            type="button"
+            onClick={() => doReset.mutate()}
+            disabled={doReset.isPending}
+            className="w-full rounded border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+          >
+            {doReset.isPending ? 'Resetting…' : 'Reset Demo'}
+          </button>
+        </div>
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">

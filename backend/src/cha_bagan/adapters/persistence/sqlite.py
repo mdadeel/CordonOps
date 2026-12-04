@@ -6,6 +6,7 @@ import json
 import sqlite3
 import uuid
 from collections.abc import Mapping
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -99,7 +100,7 @@ class SqliteStore:
         return conn
 
     def _init_db(self) -> None:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             conn.executescript(_SCHEMA)
             conn.execute(
                 "INSERT OR IGNORE INTO kill_switch (id, enabled, reason, updated_by, updated_at) "
@@ -111,7 +112,7 @@ class SqliteStore:
 
     def append(self, event: HistoryEvent) -> None:
         """Append one immutable HistoryEvent."""
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             conn.execute(
                 "INSERT INTO audit_log (id, entity_id, event_type, actor, timestamp, before_json, after_json, note) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -129,7 +130,7 @@ class SqliteStore:
 
     def history(self, entity_id: str) -> list[HistoryEvent]:
         """Return all HistoryEvents for entity_id, oldest first."""
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             rows = conn.execute(
                 "SELECT id, entity_id, event_type, actor, timestamp, before_json, after_json, note "
                 "FROM audit_log WHERE entity_id = ? ORDER BY seq ASC",
@@ -155,7 +156,7 @@ class SqliteStore:
         self, incident_id: str, scenario_id: str, service: str, status: str, payload: Mapping[str, object]
     ) -> None:
         now = _now_iso()
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             conn.execute(
                 "INSERT INTO incidents (incident_id, scenario_id, service, status, payload_json, created_at, updated_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?) "
@@ -165,7 +166,7 @@ class SqliteStore:
             )
 
     def get_incident(self, incident_id: str) -> dict[str, object] | None:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             row = conn.execute(
                 "SELECT * FROM incidents WHERE incident_id = ?", (incident_id,)
             ).fetchone()
@@ -182,7 +183,7 @@ class SqliteStore:
         }
 
     def list_incidents(self) -> list[dict[str, object]]:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             rows = conn.execute("SELECT * FROM incidents ORDER BY created_at DESC").fetchall()
         return [
             {
@@ -200,14 +201,14 @@ class SqliteStore:
     # --- AI Cache ---
 
     def get_ai_cache(self, cache_key: str) -> dict[str, object] | None:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             row = conn.execute(
                 "SELECT response_json FROM ai_cache WHERE cache_key = ?", (cache_key,)
             ).fetchone()
         return json.loads(row["response_json"]) if row is not None else None
 
     def set_ai_cache(self, cache_key: str, model: str, response: Mapping[str, object]) -> None:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             conn.execute(
                 "INSERT OR REPLACE INTO ai_cache (cache_key, model, response_json, created_at) "
                 "VALUES (?, ?, ?, ?)",
@@ -217,7 +218,7 @@ class SqliteStore:
     # --- Kill Switch ---
 
     def get_kill_switch(self) -> dict[str, object]:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             row = conn.execute("SELECT enabled, reason, updated_by, updated_at FROM kill_switch WHERE id = 1").fetchone()
         return {
             "enabled": bool(row["enabled"]),
@@ -228,7 +229,7 @@ class SqliteStore:
 
     def set_kill_switch(self, enabled: bool, *, reason: str = "", updated_by: str = "operator") -> dict[str, object]:
         now = _now_iso()
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             conn.execute(
                 "UPDATE kill_switch SET enabled = ?, reason = ?, updated_by = ?, updated_at = ? WHERE id = 1",
                 (1 if enabled else 0, reason, updated_by, now),
@@ -240,7 +241,7 @@ class SqliteStore:
     def enqueue(self, kind: str, payload: Mapping[str, object]) -> str:
         job_id = str(uuid.uuid4())
         now = _now_iso()
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             conn.execute(
                 "INSERT INTO jobs (id, kind, payload_json, status, created_at, updated_at) "
                 "VALUES (?, ?, ?, 'pending', ?, ?)",
@@ -275,21 +276,21 @@ class SqliteStore:
             conn.close()
 
     def complete(self, job_id: str, result: Mapping[str, object]) -> None:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             conn.execute(
                 "UPDATE jobs SET status = 'done', result_json = ?, updated_at = ? WHERE id = ?",
                 (json.dumps(dict(result)) if result is not None else None, _now_iso(), job_id),
             )
 
     def fail_job(self, job_id: str, error: str) -> None:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             conn.execute(
                 "UPDATE jobs SET status = 'failed', error = ?, updated_at = ? WHERE id = ?",
                 (error, _now_iso(), job_id),
             )
 
     def all_audit_events(self, limit: int = 100) -> list[dict[str, object]]:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             rows = conn.execute(
                 "SELECT id, entity_id, event_type, actor, timestamp, after_json, note "
                 "FROM audit_log ORDER BY seq DESC LIMIT ?",
@@ -308,12 +309,12 @@ class SqliteStore:
         ]
 
     def get_state(self, key: str, default: object = None) -> object:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             row = conn.execute("SELECT value_json FROM platform_state WHERE key = ?", (key,)).fetchone()
         return json.loads(row["value_json"]) if row else default
 
     def set_state(self, key: str, value: object) -> None:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             conn.execute(
                 "INSERT INTO platform_state (key, value_json, updated_at) VALUES (?, ?, ?) "
                 "ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
@@ -321,22 +322,26 @@ class SqliteStore:
             )
 
     def get_idempotent(self, key: str) -> dict[str, object] | None:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             row = conn.execute("SELECT response_json FROM idempotency_keys WHERE key = ?", (key,)).fetchone()
         return json.loads(row["response_json"]) if row else None
 
     def set_idempotent(self, key: str, response: Mapping[str, object]) -> None:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             conn.execute(
                 "INSERT OR IGNORE INTO idempotency_keys (key, response_json, created_at) VALUES (?, ?, ?)",
                 (key, json.dumps(dict(response), default=str), _now_iso()),
             )
 
     def reset_demo_state(self) -> None:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             conn.execute("DELETE FROM incidents")
             conn.execute("DELETE FROM idempotency_keys")
             conn.execute("DELETE FROM jobs")
             conn.execute("DELETE FROM audit_log")
             conn.execute("DELETE FROM platform_state")
-            conn.execute("DELETE FROM kill_switch")
+            conn.execute(
+                "INSERT OR REPLACE INTO kill_switch (id, enabled, reason, updated_by, updated_at) "
+                "VALUES (1, 0, '', 'system', ?)",
+                (_now_iso(),),
+            )

@@ -6,13 +6,13 @@ Each excluded request is counted once, by the first matching rule in the canonic
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Protocol
+from typing import Any, Protocol
 
 from cha_bagan.core.contracts import EXCLUSION_IDS
-from cha_bagan.core.domain import IndicatorReport, RequestObservation, Window
+from cha_bagan.core.domain import IndicatorReport, MetricSeries, RequestObservation, Window
 
 MAX_EXAMPLES = 3
 
@@ -177,3 +177,115 @@ def compute_indicator(
         tier=None,
         page=False,
     )
+
+
+def compute_counter_deltas(values: Sequence[float | None]) -> tuple[float, int, int]:
+    """Compute positive delta across cumulative counter samples, handling nulls and resets.
+
+    Returns (total_delta, gap_count, reset_count).
+    """
+    total = 0.0
+    gap_count = 0
+    reset_count = 0
+    prev: float | None = None
+    for v in values:
+        if v is None:
+            gap_count += 1
+            continue
+        cur = float(v)
+        if prev is not None:
+            if cur >= prev:
+                total += cur - prev
+            else:
+                reset_count += 1
+                total += cur
+        prev = cur
+    return total, gap_count, reset_count
+
+
+def detect_data_gaps(series_list: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Return data-quality flags ('DATA_GAP', 'COUNTER_RESET') from raw counter series."""
+    has_gap = False
+    has_reset = False
+    for s in series_list:
+        if s.get("type") == "gauge":
+            vals = s.get("values") or []
+            if any(v is None for v in vals):
+                has_gap = True
+            continue
+        _, gaps, resets = compute_counter_deltas(s.get("values") or [])
+        if gaps > 0:
+            has_gap = True
+        if resets > 0:
+            has_reset = True
+    flags: list[str] = []
+    if has_gap:
+        flags.append("DATA_GAP")
+    if has_reset:
+        flags.append("COUNTER_RESET")
+    return flags
+
+
+def compute_merchant_slis(
+    metrics: Sequence[MetricSeries],
+    *,
+    raw_counters: Sequence[Mapping[str, Any]] | None = None,
+    recent_points: int = 30,
+    critical_error_rate: float = 0.05,
+) -> list[dict[str, Any]]:
+    """Slice per-merchant SLIs, using recent window deltas when cumulative counter arrays are present."""
+    buckets: dict[str, dict[str, float]] = {}
+    if raw_counters:
+        for c in raw_counters:
+            if c.get("name") != "payments_requests_total":
+                continue
+            labels = c.get("labels") or {}
+            merchant_id = str(labels.get("merchant") or "")
+            if not merchant_id:
+                continue
+            vals = (c.get("values") or [])[-recent_points:]
+            delta, _, _ = compute_counter_deltas(vals)
+            entry = buckets.setdefault(merchant_id, {"success": 0.0, "error": 0.0})
+            if labels.get("outcome") == "error":
+                entry["error"] += delta
+            else:
+                entry["success"] += delta
+
+    if not buckets:
+        for m in metrics:
+            if m.name != "payments_requests_total":
+                continue
+            merchant_id = m.labels.get("merchant")
+            if not merchant_id:
+                continue
+            entry = buckets.setdefault(merchant_id, {"success": 0.0, "error": 0.0})
+            outcome = m.labels.get("outcome", "success")
+            if outcome == "error":
+                entry["error"] += m.value
+            else:
+                entry["success"] += m.value
+
+    results: list[dict[str, Any]] = []
+    for merchant_id in sorted(buckets):
+        b = buckets[merchant_id]
+        total = b["success"] + b["error"]
+        err_rate = (b["error"] / total) if total > 0 else 0.0
+        results.append(
+            {
+                "merchant_id": merchant_id,
+                "requests": int(total),
+                "errors": int(b["error"]),
+                "error_rate": round(err_rate, 6),
+                "status": "CRITICAL" if err_rate >= critical_error_rate else "OK",
+            }
+        )
+    return results
+
+
+def is_low_traffic_suppressed(
+    observations: Sequence[RequestObservation],
+    *,
+    min_requests: int = 50,
+) -> bool:
+    """Suppress paging when request volume is below the configured minimum threshold."""
+    return len(observations) < min_requests

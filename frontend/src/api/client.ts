@@ -1,26 +1,430 @@
 import { SAMPLE } from '../data/sample'
-import type { Approval, Incident, SampleData } from '../types'
+import type {
+  AcceptanceReport,
+  Approval,
+  Attribution,
+  Chain,
+  EvidenceRef,
+  GuardrailBlock,
+  Incident,
+  Indicator,
+  MerchantSli,
+  SampleData,
+  Severity,
+  Status,
+} from '../types'
 
-// The API does not exist yet. Every call resolves the typed sample so the console can be built and
-// reviewed now. When the routes exist, replace the bodies with relative fetches such as
-// fetch('/api/v1/incidents'). Never call localhost from the browser.
+export type ReasoningMode = 'rules' | 'llm' | 'fault'
 
-async function load(): Promise<SampleData> {
-  return SAMPLE
+export interface KillSwitchState {
+  active: boolean
+  actor?: string
+}
+
+export interface AuditLogEvent {
+  id: string
+  entity_id: string
+  event_type: string
+  actor: string
+  timestamp: string
+  note?: string
+  after?: Record<string, unknown> | null
+}
+
+export interface ExecuteResult {
+  incident?: Incident
+  replayed?: boolean
+  [key: string]: unknown
+}
+
+export class ApiError extends Error {
+  status: number
+  code?: string
+  details?: unknown
+
+  constructor(status: number, message: string, code?: string, details?: unknown) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+    this.code = code
+    this.details = details
+  }
+}
+
+async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    headers: {
+      'Content-Type': 'application/json',
+      ...init?.headers,
+    },
+    ...init,
+  })
+  const text = await res.text()
+  const data = text ? (JSON.parse(text) as Record<string, unknown>) : {}
+  if (!res.ok) {
+    const message =
+      (typeof data.message === 'string' && data.message) ||
+      (typeof data.detail === 'string' && data.detail) ||
+      `HTTP ${res.status}`
+    throw new ApiError(
+      res.status,
+      message,
+      typeof data.code === 'string' ? data.code : undefined,
+      data.details,
+    )
+  }
+  return data as T
+}
+
+function isNetworkError(err: unknown): boolean {
+  return err instanceof TypeError
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' ? (value as Record<string, unknown>) : {}
+}
+
+function asStringArray(value: unknown): string[] {
+  return Array.isArray(value) ? value.map((item) => String(item)) : []
+}
+
+function normalizeIndicator(raw: unknown): Indicator {
+  const ind = asRecord(raw)
+  const rawExcl = asRecord(ind.excluded ?? ind.excluded_counts)
+  const excluded: Record<string, number> = {}
+  for (const [k, v] of Object.entries(rawExcl)) {
+    excluded[k] = typeof v === 'number' ? v : Number(v) || 0
+  }
+
+  const burn = typeof ind.burn === 'number' ? ind.burn : Number(ind.burn_rate ?? 0)
+  const rawErrorRate = Number(ind.rawErrorRate ?? ind.raw_error_rate ?? 0)
+  const uvErrorRate = Number(ind.uvErrorRate ?? ind.user_visible_error_rate ?? 0)
+  const requests = Number(ind.requests ?? ind.user_visible_requests ?? 0)
+  const errors = Number(ind.errors ?? ind.user_visible_errors ?? 0)
+  const tier = typeof ind.tier === 'number' ? ind.tier : null
+  const service = typeof ind.service === 'string' ? ind.service : 'payments-api'
+
+  return {
+    burn,
+    longBurn: typeof ind.longBurn === 'number' ? ind.longBurn : null,
+    shortBurn: typeof ind.shortBurn === 'number' ? ind.shortBurn : burn,
+    tier,
+    page: Boolean(ind.page),
+    requests,
+    errors,
+    rawErrorRate,
+    uvErrorRate,
+    excluded,
+    blast: typeof ind.blast === 'string' ? ind.blast : `service ${service}`,
+    ladder: Array.isArray(ind.ladder) ? (ind.ladder as Indicator['ladder']) : [],
+    naive: typeof ind.naive === 'number' ? ind.naive : burn,
+    pod: typeof ind.pod === 'string' ? ind.pod : null,
+    dataQualityFlags: asStringArray(ind.data_quality_flags),
+    merchantSlis: Array.isArray(ind.merchant_slis) ? (ind.merchant_slis as MerchantSli[]) : [],
+    lowTrafficSuppressed: Boolean(ind.low_traffic_suppressed),
+  }
+}
+
+function normalizeAttribution(raw: unknown, narration: unknown): Attribution | null {
+  if (!raw || typeof raw !== 'object') return null
+  const attr = asRecord(raw)
+  const evidenceRaw = Array.isArray(attr.evidence) ? attr.evidence : []
+  const evidence: EvidenceRef[] = evidenceRaw.map((item) => {
+    const ref = asRecord(item)
+    const kind = ref.kind
+    return {
+      kind:
+        kind === 'metric' || kind === 'log' || kind === 'span' || kind === 'revision'
+          ? kind
+          : 'metric',
+      id: String(ref.id ?? ''),
+      query: String(ref.query ?? ''),
+    }
+  })
+
+  return {
+    status: attr.status === 'declined' ? 'declined' : 'attributed',
+    object: (attr.object ?? attr.object_ref ?? null) as string | null,
+    field: (attr.field ?? null) as string | null,
+    previous: (attr.previous ?? attr.previous_value ?? null) as string | null,
+    current: (attr.current ?? attr.current_value ?? null) as string | null,
+    commit: (attr.commit ?? attr.change_id ?? null) as string | null,
+    mode: (attr.mode ?? null) as string | null,
+    metric: (attr.metric ?? null) as string | null,
+    note: (attr.note ?? null) as string | null,
+    declined: asStringArray(attr.declined ?? attr.decline_reasons),
+    ruledOut: asStringArray(attr.ruledOut ?? attr.ruled_out),
+    evidence,
+    narrative:
+      typeof attr.narrative === 'string'
+        ? attr.narrative
+        : typeof narration === 'string'
+          ? narration
+          : '',
+  }
+}
+
+function normalizeChain(raw: unknown, lastConflict: unknown): Chain | null {
+  if (raw && typeof raw === 'object') {
+    const chain = asRecord(raw)
+    const ev = asRecord(chain.evidence)
+    const evidence: Record<string, string> = {}
+    for (const [k, v] of Object.entries(ev)) {
+      evidence[k] = String(v)
+    }
+    return {
+      outcome:
+        chain.outcome === 'refused' || chain.outcome === 'replayed' ? chain.outcome : 'allowed',
+      guard: (chain.guard ?? null) as string | null,
+      code: String(chain.code ?? ''),
+      text: String(chain.text ?? ''),
+      evidence,
+      decisions: Array.isArray(chain.decisions) ? (chain.decisions as Chain['decisions']) : [],
+    }
+  }
+  if (lastConflict && typeof lastConflict === 'object') {
+    const conflict = asRecord(lastConflict)
+    const ev = asRecord(conflict.evidence)
+    const evidence: Record<string, string> = {}
+    for (const [k, v] of Object.entries(ev)) {
+      evidence[k] = String(v)
+    }
+    return {
+      outcome: 'refused',
+      guard: typeof conflict.code === 'string' ? conflict.code : null,
+      code: String(conflict.code ?? 'SAFETY_GATE_BLOCKED'),
+      text: String(conflict.message ?? ''),
+      evidence,
+      decisions: [],
+    }
+  }
+  return null
+}
+
+function normalizeIncident(raw: unknown): Incident {
+  const doc = asRecord(raw)
+  const scenario = String(doc.scenario ?? doc.scenario_id ?? '')
+  const indicator = normalizeIndicator(doc.indicator)
+  const attribution = normalizeAttribution(doc.attribution, doc.narration)
+  const chain = normalizeChain(doc.chain, doc.last_conflict)
+
+  return {
+    id: String(doc.id ?? ''),
+    scenario,
+    title:
+      typeof doc.title === 'string' && doc.title
+        ? doc.title
+        : scenario
+          ? `Scenario ${scenario}`
+          : String(doc.id ?? 'Incident'),
+    status: (doc.status as Status) ?? 'DETECTED',
+    severity: (doc.severity as Severity) ?? 'SEV-2',
+    sevReason:
+      typeof doc.sevReason === 'string'
+        ? doc.sevReason
+        : `burn ${indicator.burn.toFixed(1)}x; ${indicator.blast}`,
+    detectedAt: String(doc.detectedAt ?? doc.updated_at ?? new Date().toISOString()),
+    indicator,
+    attribution,
+    chain,
+    audit: (doc.audit ?? null) as string | null,
+    approvalGranted: Boolean(doc.approval_granted),
+    verified:
+      doc.verified && typeof doc.verified === 'object'
+        ? (doc.verified as { cause_reverted: boolean; symptom_cleared: boolean })
+        : { cause_reverted: false, symptom_cleared: false },
+    injectionHits: asStringArray(doc.injection_hits),
+    guardrailBlock:
+      doc.guardrail_block && typeof doc.guardrail_block === 'object'
+        ? (doc.guardrail_block as GuardrailBlock)
+        : null,
+    fallbackReason: typeof doc.fallback_reason === 'string' ? doc.fallback_reason : null,
+  }
 }
 
 export async function getIncidents(): Promise<Incident[]> {
-  return (await load()).incidents
+  try {
+    const data = await requestJson<{ incidents?: unknown[] }>('/api/incidents')
+    return (data.incidents ?? []).map(normalizeIncident)
+  } catch (err) {
+    if (isNetworkError(err)) return SAMPLE.incidents
+    throw err
+  }
 }
 
 export async function getIncident(id: string): Promise<Incident | undefined> {
-  return (await load()).incidents.find((incident) => incident.id === id)
+  try {
+    const data = await requestJson<{ incident?: unknown }>(
+      `/api/incidents/${encodeURIComponent(id)}`,
+    )
+    return data.incident ? normalizeIncident(data.incident) : undefined
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return undefined
+    if (isNetworkError(err)) {
+      return SAMPLE.incidents.find((incident) => incident.id === id)
+    }
+    throw err
+  }
 }
 
 export async function getApprovals(): Promise<Approval[]> {
-  return (await load()).approvals
+  try {
+    const incidents = await getIncidents()
+    return incidents
+      .filter((inc) => inc.status === 'AWAITING_APPROVAL' || inc.chain?.outcome === 'refused')
+      .map((inc) => ({
+        id: `APR-${inc.id}`,
+        incidentId: inc.id,
+        action: 'open_revert_pr',
+        target: inc.attribution?.object ?? inc.indicator.blast,
+        chain: inc.chain ?? {
+          outcome: 'allowed',
+          guard: null,
+          code: 'AWAITING_APPROVAL',
+          text: 'Awaiting operator approval before execution.',
+          evidence: {},
+          decisions: [],
+        },
+        retryAt: null,
+        synthetic: false,
+      }))
+  } catch (err) {
+    if (isNetworkError(err)) return SAMPLE.approvals
+    throw err
+  }
 }
 
 export async function getSample(): Promise<SampleData> {
-  return load()
+  try {
+    const incidents = await getIncidents()
+    const approvals = await getApprovals()
+    return {
+      objective: SAMPLE.objective,
+      window: SAMPLE.window,
+      incidents,
+      approvals,
+    }
+  } catch (err) {
+    if (isNetworkError(err)) return SAMPLE
+    throw err
+  }
+}
+
+export async function loadScenario(scenarioId: string): Promise<Incident> {
+  const data = await requestJson<{ incident: unknown }>(
+    `/api/scenarios/${encodeURIComponent(scenarioId)}/load`,
+    { method: 'POST' },
+  )
+  return normalizeIncident(data.incident)
+}
+
+export async function resetDemo(): Promise<{ status: string }> {
+  return requestJson<{ status: string }>('/api/demo/reset', { method: 'POST' })
+}
+
+export async function approveIncident(
+  incidentId: string,
+  actor = 'operator',
+): Promise<Incident> {
+  const data = await requestJson<{ incident: unknown }>(
+    `/api/incidents/${encodeURIComponent(incidentId)}/approve`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ actor }),
+    },
+  )
+  return normalizeIncident(data.incident)
+}
+
+export async function executeIncident(
+  incidentId: string,
+  idempotencyKey: string,
+  actor = 'operator',
+): Promise<ExecuteResult> {
+  const data = await requestJson<Record<string, unknown>>(
+    `/api/incidents/${encodeURIComponent(incidentId)}/execute`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ idempotency_key: idempotencyKey, actor }),
+    },
+  )
+  return {
+    ...data,
+    incident: data.incident ? normalizeIncident(data.incident) : undefined,
+  }
+}
+
+export async function verifyIncident(
+  incidentId: string,
+  payload: { cause_reverted?: boolean; symptom_cleared?: boolean; actor?: string } = {},
+): Promise<Incident> {
+  const data = await requestJson<{ incident: unknown }>(
+    `/api/incidents/${encodeURIComponent(incidentId)}/verify`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        cause_reverted: payload.cause_reverted ?? true,
+        symptom_cleared: payload.symptom_cleared ?? true,
+        actor: payload.actor ?? 'verifier',
+      }),
+    },
+  )
+  return normalizeIncident(data.incident)
+}
+
+export async function closeIncident(
+  incidentId: string,
+  actor = 'operator',
+): Promise<Incident> {
+  const data = await requestJson<{ incident: unknown }>(
+    `/api/incidents/${encodeURIComponent(incidentId)}/close`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ actor }),
+    },
+  )
+  return normalizeIncident(data.incident)
+}
+
+export async function getKillSwitch(): Promise<KillSwitchState> {
+  return requestJson<KillSwitchState>('/api/kill-switch')
+}
+
+export async function setKillSwitch(
+  active: boolean,
+  actor = 'operator',
+): Promise<KillSwitchState> {
+  return requestJson<KillSwitchState>('/api/kill-switch', {
+    method: 'POST',
+    body: JSON.stringify({ active, actor }),
+  })
+}
+
+export async function getReasoningAdapter(): Promise<{ mode: ReasoningMode }> {
+  return requestJson<{ mode: ReasoningMode }>('/api/reasoning-adapter')
+}
+
+export async function setReasoningAdapter(
+  mode: ReasoningMode,
+): Promise<{ mode: ReasoningMode }> {
+  return requestJson<{ mode: ReasoningMode }>('/api/reasoning-adapter', {
+    method: 'POST',
+    body: JSON.stringify({ mode }),
+  })
+}
+
+export async function getAuditLogs(limit = 100): Promise<AuditLogEvent[]> {
+  const data = await requestJson<{ events?: AuditLogEvent[] }>(
+    `/api/audit-logs?limit=${encodeURIComponent(String(limit))}`,
+  )
+  return data.events ?? []
+}
+
+export async function getScenarios(): Promise<{ id: string; path: string }[]> {
+  const data = await requestJson<{ scenarios?: { id: string; path: string }[] }>('/api/scenarios')
+  return data.scenarios ?? []
+}
+
+export async function getAcceptance(): Promise<AcceptanceReport> {
+  return requestJson<AcceptanceReport>('/api/acceptance')
 }

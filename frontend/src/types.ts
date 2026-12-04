@@ -23,6 +23,40 @@ export interface LadderTier {
   action: string
 }
 
+export interface MerchantSli {
+  merchant_id: string
+  requests: number
+  errors: number
+  error_rate: number
+  status: 'OK' | 'CRITICAL'
+}
+
+export interface GuardrailBlock {
+  blocked: boolean
+  fault_id?: string | null
+  guardrail_layer?: string | null
+  reason_code?: string | null
+  reason_text?: string | null
+}
+
+export interface AcceptanceCase {
+  id: string
+  title: string
+  expected_burn: number | null
+  actual_burn: number
+  expected_error_rate: number | null
+  actual_error_rate: number
+  excluded: Record<string, number>
+  passed: boolean
+}
+
+export interface AcceptanceReport {
+  reading: string
+  passed: number
+  total: number
+  cases: AcceptanceCase[]
+}
+
 export interface Indicator {
   burn: number
   longBurn: number | null
@@ -38,6 +72,9 @@ export interface Indicator {
   ladder: LadderTier[]
   naive: number
   pod: string | null
+  dataQualityFlags?: string[]
+  merchantSlis?: MerchantSli[]
+  lowTrafficSuppressed?: boolean
 }
 
 export interface EvidenceRef {
@@ -90,6 +127,11 @@ export interface Incident {
   attribution: Attribution | null
   chain: Chain | null
   audit: string | null
+  approvalGranted?: boolean
+  verified?: { cause_reverted: boolean; symptom_cleared: boolean }
+  injectionHits?: string[]
+  guardrailBlock?: GuardrailBlock | null
+  fallbackReason?: string | null
 }
 
 export interface Approval {

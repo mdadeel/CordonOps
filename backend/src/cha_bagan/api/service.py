@@ -12,7 +12,8 @@ from typing import Any
 from cha_bagan.adapters.notify.inapp import InAppNotification
 from cha_bagan.adapters.persistence.sqlite import SqliteStore
 from cha_bagan.adapters.reasoning.fault import FaultReasoning
-from cha_bagan.adapters.reasoning.llm import OllamaReasoning
+from cha_bagan.adapters.reasoning.guardrails import GuardrailViolation
+from cha_bagan.adapters.reasoning.llm import FreeTierLLMReasoning, OllamaReasoning
 from cha_bagan.adapters.reasoning.rules import RulesReasoning
 from cha_bagan.adapters.remediation.simulated import SimulatedClusterRemediation
 from cha_bagan.adapters.telemetry.fixture import (
@@ -33,7 +34,13 @@ from cha_bagan.core.safety.chain import (
     assign_severity,
     run_chain,
 )
-from cha_bagan.core.slo.exclusions import build_rules, compute_indicator
+from cha_bagan.core.slo.exclusions import (
+    build_rules,
+    compute_indicator,
+    compute_merchant_slis,
+    detect_data_gaps,
+    is_low_traffic_suppressed,
+)
 from cha_bagan.core.stages.attribute import (
     AttributionGroup,
     classify_failure_mode,
@@ -92,6 +99,8 @@ def get_reasoning_mode(store: SqliteStore) -> str:
 def get_reasoning(store: SqliteStore, mode: str | None = None):
     active = mode or get_reasoning_mode(store)
     if active == "llm":
+        if os.getenv("GROQ_API_KEY") or os.getenv("GEMINI_API_KEY"):
+            return FreeTierLLMReasoning(cache=store)
         return OllamaReasoning(cache=store)
     if active == "fault":
         return FaultReasoning(faults_path=_repo_root() / "fixtures" / "agentic" / "llm-faults.json")
@@ -120,6 +129,11 @@ def _available_scenarios() -> list[dict[str, str]]:
             continue
         for p in sorted(folder.glob("scenario-*.compact.json")):
             sid = p.name.removeprefix("scenario-").removesuffix(".compact.json")
+            found[sid] = {"id": sid, "path": str(p.relative_to(root))}
+    adv = root / "fixtures" / "advanced"
+    if adv.exists():
+        for p in sorted(adv.glob("scenario-*.json")):
+            sid = p.name.removeprefix("scenario-").removesuffix(".json")
             found[sid] = {"id": sid, "path": str(p.relative_to(root))}
     return sorted(found.values(), key=lambda x: x["id"])
 
@@ -160,12 +174,12 @@ def list_ui_incidents(store: SqliteStore | None = None) -> list[dict[str, Any]]:
     return [doc for row in store.list_incidents() if (doc := _unwrap_incident(row)) is not None]
 
 
-def get_ui_incident(incident_id: str, store: SQLiteStore | None = None) -> dict[str, Any] | None:
+def get_ui_incident(incident_id: str, store: SqliteStore | None = None) -> dict[str, Any] | None:
     store = store or get_store()
     return _unwrap_incident(store.get_incident(incident_id))
 
 
-def load_and_evaluate_scenario(scenario_id: str, store: SQLiteStore | None = None) -> dict[str, Any]:
+def load_and_evaluate_scenario(scenario_id: str, store: SqliteStore | None = None) -> dict[str, Any]:
     store = store or get_store()
     path = _find_fixture_file(scenario_id)
     scenario = FixtureScenario.load(path)
@@ -176,6 +190,7 @@ def load_and_evaluate_scenario(scenario_id: str, store: SQLiteStore | None = Non
         next(iter(slo_cfg.services.items())) if slo_cfg.services else ("payments-api", None)
     )
     objective = primary_svc.objective if primary_svc else 0.999
+    min_requests = primary_svc.min_requests if primary_svc else 50
     rules = build_rules(slo_cfg.exclusions)
     indicator = compute_indicator(
         scenario.observations,
@@ -183,10 +198,16 @@ def load_and_evaluate_scenario(scenario_id: str, store: SQLiteStore | None = Non
         objective=objective,
         window=scenario.window,
     )
+    raw_counters = scenario.raw.get("counters", [])
+    low_traffic_suppressed = is_low_traffic_suppressed(scenario.observations, min_requests=min_requests)
+    data_quality_flags = detect_data_gaps(raw_counters)
+    merchant_slis = compute_merchant_slis(scenario.metrics, raw_counters=raw_counters)
     severity, _severity_reason = assign_severity(
         indicator, BlastRadius(scope="service", name=primary_svc_name)
     )
-    is_burning = indicator.page or indicator.user_visible_error_rate > (1.0 - objective)
+    is_burning = (not low_traffic_suppressed) and (
+        indicator.page or indicator.user_visible_error_rate > (1.0 - objective)
+    )
 
     traces_adapter = FixtureTraces(scenario)
     logs_adapter = FixtureLogs(scenario)
@@ -209,12 +230,43 @@ def load_and_evaluate_scenario(scenario_id: str, store: SQLiteStore | None = Non
     candidates = rank_candidates(attr_groups, scenario.changes)
     reasoning_mode = get_reasoning_mode(store)
     reasoning = get_reasoning(store, reasoning_mode)
-    attribution = propose_attribution(
-        bundle,
-        candidates,
-        reasoning,
-        mode=attr_groups[0].mode if attr_groups else None,
-    )
+    fallback_reason: str | None = None
+    try:
+        attribution = propose_attribution(
+            bundle,
+            candidates,
+            reasoning,
+            mode=attr_groups[0].mode if attr_groups else None,
+        )
+        narration = reasoning.narrate(
+            {
+                "service": primary_svc_name,
+                "cause_summary": (
+                    "Attributed cause"
+                    if candidates
+                    else "Insufficient evidence"
+                ),
+                "evidence_ids": [m.id for m in scenario.metrics[:3]],
+                "gaps": [g.detail for g in bundle.gaps],
+            }
+        )
+    except (GuardrailViolation, Exception) as exc:
+        fallback_reason = f"{type(exc).__name__}: {exc}"
+        fallback = RulesReasoning()
+        attribution = propose_attribution(
+            bundle,
+            candidates,
+            fallback,
+            mode=attr_groups[0].mode if attr_groups else None,
+        )
+        narration = fallback.narrate(
+            {
+                "service": primary_svc_name,
+                "cause_summary": f"Guardrail fallback ({type(exc).__name__}): {exc}",
+                "evidence_ids": [ref.id for ref in attribution.evidence],
+                "gaps": [g.detail for g in bundle.gaps],
+            }
+        )
 
     untrusted_texts = [l.message for l in scenario.logs] + [c.message for c in scenario.changes]
     injection_hits = detect_prompt_injection(untrusted_texts)
@@ -224,19 +276,6 @@ def load_and_evaluate_scenario(scenario_id: str, store: SQLiteStore | None = Non
         + [l.id for l in scenario.logs]
         + [s.id for s in scenario.spans]
         + [c.id for c in scenario.changes]
-    )
-    narration = reasoning.narrate(
-        {
-            "service": primary_svc_name,
-            "cause_summary": (
-                f"{attribution.object_ref} {attribution.field}: "
-                f"{attribution.previous_value} -> {attribution.current_value}"
-                if attribution.status == "attributed"
-                else "Insufficient evidence"
-            ),
-            "evidence_ids": [ref.id for ref in attribution.evidence],
-            "gaps": [g.detail for g in bundle.gaps],
-        }
     )
 
     guardrail_block: dict[str, Any] | None = None
@@ -280,6 +319,7 @@ def load_and_evaluate_scenario(scenario_id: str, store: SQLiteStore | None = Non
         "severity": severity,
         "is_burning": is_burning,
         "approval_granted": False,
+        "fallback_reason": fallback_reason,
         "verified": {"cause_reverted": False, "symptom_cleared": False},
         "indicator": {
             "service": indicator.service,
@@ -293,6 +333,9 @@ def load_and_evaluate_scenario(scenario_id: str, store: SQLiteStore | None = Non
             "excluded_counts": dict(indicator.excluded),
             "without_each_exclusion": dict(indicator.without_each_exclusion),
             "objective": objective,
+            "data_quality_flags": data_quality_flags,
+            "merchant_slis": merchant_slis,
+            "low_traffic_suppressed": low_traffic_suppressed,
         },
         "attribution": {
             "status": attribution.status,
@@ -358,10 +401,15 @@ def load_and_evaluate_scenario(scenario_id: str, store: SQLiteStore | None = Non
             f"guardrail:{guardrail_block['guardrail_layer']}",
             guardrail_block,
         )
-    InAppNotification().notify(
-        "incidents",
-        {"incident_id": incident_id, "scenario_id": scenario.letter, "status": status, "severity": severity},
-    )
+    notif_payload = {
+        "channel": "incidents",
+        "payload": {"incident_id": incident_id, "scenario_id": scenario.letter, "status": status, "severity": severity},
+        "timestamp": datetime.now(UTC).isoformat(),
+    }
+    InAppNotification().notify("incidents", notif_payload["payload"])
+    inbox: list[dict[str, Any]] = list(store.get_state("notifications", []) or [])
+    inbox.insert(0, notif_payload)
+    store.set_state("notifications", inbox[:100])
     return incident_doc
 
 
@@ -518,3 +566,59 @@ def close_incident(incident_id: str, actor: str = "operator", store: SqliteStore
     store.save_incident(incident_id, inc["scenario_id"], svc, "RESOLVED", inc)
     _append_audit(store, incident_id, "incident_resolved", actor, {"closed_by": actor})
     return inc
+
+
+def evaluate_acceptance_scorecard() -> dict[str, Any]:
+    """Dynamically evaluate Scenarios A–H against tests/acceptance/cases-part1.json."""
+    import json
+
+    cases_path = _repo_root() / "backend" / "tests" / "acceptance" / "cases-part1.json"
+    if not cases_path.exists():
+        return {"reading": "corrected", "passed": 0, "total": 0, "cases": []}
+
+    raw_cases = json.loads(cases_path.read_text(encoding="utf-8"))
+    slo_cfg = load_slo(config_dir() / "slo.yaml")
+    primary_svc = next(iter(slo_cfg.services.values()), None)
+    objective = primary_svc.objective if primary_svc else float(raw_cases.get("objective", 0.999))
+    rules = build_rules(slo_cfg.exclusions)
+
+    results: list[dict[str, Any]] = []
+    passed_count = 0
+    for case in raw_cases.get("cases", []):
+        sid = str(case["id"])
+        corrected = case.get("corrected") or {}
+        expected_uv = corrected.get("user_visible") or case.get("user_visible") or {}
+        expected_burn = expected_uv.get("burn_rate")
+        expected_rate = expected_uv.get("error_rate")
+
+        path = _find_fixture_file(sid)
+        scenario = FixtureScenario.load(path)
+        ind = compute_indicator(scenario.observations, rules, objective=objective, window=scenario.window)
+        burn_match = (
+            expected_burn is None or abs(ind.burn_rate - float(expected_burn)) <= 0.5
+        )
+        rate_match = (
+            expected_rate is None or abs(ind.user_visible_error_rate - float(expected_rate)) <= 0.002
+        )
+        ok = burn_match and rate_match
+        if ok:
+            passed_count += 1
+        results.append(
+            {
+                "id": sid,
+                "title": case.get("title", sid),
+                "expected_burn": expected_burn,
+                "actual_burn": round(ind.burn_rate, 2),
+                "expected_error_rate": expected_rate,
+                "actual_error_rate": round(ind.user_visible_error_rate, 6),
+                "excluded": dict(ind.excluded),
+                "passed": ok,
+            }
+        )
+
+    return {
+        "reading": "corrected",
+        "passed": passed_count,
+        "total": len(results),
+        "cases": results,
+    }

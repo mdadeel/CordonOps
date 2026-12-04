@@ -44,6 +44,14 @@ def _conflict_response(exc: service.ConflictError) -> JSONResponse:
     )
 
 
+def _require_operator(actor: str) -> None:
+    if actor.strip().lower() in ("viewer", "readonly", "read-only"):
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "FORBIDDEN", "message": "Viewer role cannot perform mutating actions."},
+        )
+
+
 @router.get("/scenarios")
 def list_scenarios() -> dict[str, Any]:
     store = service.get_store()
@@ -89,6 +97,7 @@ def get_incident(incident_id: str) -> dict[str, Any]:
 @router.post("/incidents/{incident_id}/approve")
 def approve_incident(incident_id: str, body: ApproveRequest | None = None) -> dict[str, Any]:
     actor = body.actor if body else "operator"
+    _require_operator(actor)
     try:
         inc = service.approve_incident(incident_id, actor=actor)
     except KeyError as exc:
@@ -98,6 +107,7 @@ def approve_incident(incident_id: str, body: ApproveRequest | None = None) -> di
 
 @router.post("/incidents/{incident_id}/execute", response_model=None)
 def execute_incident(incident_id: str, body: ExecuteRequest) -> dict[str, Any] | JSONResponse:
+    _require_operator(body.actor)
     try:
         return service.execute_incident(
             incident_id,
@@ -112,6 +122,7 @@ def execute_incident(incident_id: str, body: ExecuteRequest) -> dict[str, Any] |
 
 @router.post("/incidents/{incident_id}/verify")
 def verify_incident(incident_id: str, body: VerifyRequest) -> dict[str, Any]:
+    _require_operator(body.actor)
     try:
         inc = service.verify_incident(
             incident_id,
@@ -127,6 +138,7 @@ def verify_incident(incident_id: str, body: VerifyRequest) -> dict[str, Any]:
 @router.post("/incidents/{incident_id}/close", response_model=None)
 def close_incident(incident_id: str, body: ApproveRequest | None = None) -> dict[str, Any] | JSONResponse:
     actor = body.actor if body else "operator"
+    _require_operator(actor)
     try:
         inc = service.close_incident(incident_id, actor=actor)
     except KeyError as exc:
@@ -143,6 +155,7 @@ def get_kill_switch() -> dict[str, bool]:
 
 @router.post("/kill-switch")
 def set_kill_switch(body: KillSwitchRequest) -> dict[str, Any]:
+    _require_operator(body.actor)
     store = service.get_store()
     store.set_kill_switch(body.active, reason="ui-toggle", updated_by=body.actor)
     return {"active": body.active, "actor": body.actor}
@@ -167,3 +180,8 @@ def get_audit_logs(limit: int = 100) -> dict[str, Any]:
 @router.get("/notifications")
 def get_notifications() -> dict[str, Any]:
     return {"notifications": service.get_store().get_state("notifications", [])}
+
+
+@router.get("/acceptance")
+def get_acceptance_scorecard() -> dict[str, Any]:
+    return service.evaluate_acceptance_scorecard()

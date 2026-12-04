@@ -85,3 +85,25 @@ def test_ollama_reasoning_valid_and_invented_evidence() -> None:
     with pytest.raises(GuardrailViolation) as exc_info:
         llm.assess_change_intent({"id": "CHG-1", "message": "oops"})
     assert exc_info.value.layer == "output"
+
+
+@respx.mock
+def test_llm_429_falls_back_to_rules_in_service(tmp_path: Path, monkeypatch) -> None:
+    from fastapi.testclient import TestClient
+
+    from cha_bagan.api import service
+    from cha_bagan.main import app
+
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    respx.post("https://api.groq.com/openai/v1/chat/completions").mock(
+        return_value=httpx.Response(429, json={"error": "rate limited"})
+    )
+    service.reset_store_for_tests(tmp_path / "llm_fallback.db")
+    client = TestClient(app)
+    client.post("/api/reasoning-adapter", json={"mode": "llm"})
+    res = client.post("/api/scenarios/A/load")
+    assert res.status_code == 200
+    inc = res.json()["incident"]
+    assert inc["attribution"]["status"] == "attributed"
+    assert "deterministic rules" in inc["narration"]["summary"]
+    assert inc["fallback_reason"] is not None
