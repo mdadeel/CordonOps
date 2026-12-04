@@ -1,0 +1,56 @@
+# SLO configuration (R1: values live here, never in code). Change objective and rerun: everything recomputes.
+# Burn ladder: long AND short window must both burn at >= factor. Tiers strictly ordered.
+
+services:
+  payments-api:
+    edge_path: true
+    measured_at: gateway-edge
+    objective: 0.999          # 99.9%
+    window_days: 30
+    budgeting_method: occurrences   # occurrences | timeslices (Part II, R8)
+    min_requests: 50
+  ledger-service:
+    edge_path: true
+    measured_at: gateway-edge
+    objective: 0.999
+    window_days: 30
+    budgeting_method: occurrences
+  kyc-service:
+    edge_path: true
+    measured_at: gateway-edge
+    objective: 0.999
+    window_days: 30
+    budgeting_method: occurrences
+  fx-rates-service:
+    edge_path: true
+    measured_at: gateway-edge
+    objective: 0.999
+    window_days: 30
+    budgeting_method: occurrences
+
+exclusions:                   # R1: each rule reports what it removed; recompute-without-each is available
+  - id: canary-route
+    enabled: true
+    match: { is_canary: true }
+  - id: mesh-local-rate-limit
+    enabled: true
+    match: { mesh_rejected: true }
+  - id: retried-attempt
+    enabled: true
+    match: { attempt_number_gt: 1 }
+
+burn_rate_ladder:             # Section 5 (fixed tiers, configurable factors)
+  - { tier: 1, long: 1h,  short: 5m,  factor: 14.4, action: page }
+  - { tier: 2, long: 6h,  short: 30m, factor: 6,    action: page }
+  - { tier: 3, long: 1d,  short: 2h,  factor: 3,    action: page }
+  - { tier: 4, long: 3d,  short: 6h,  factor: 1,    action: page }
+
+safety:
+  human_change_hold_minutes: 30
+  emergency_pattern: "^EMERGENCY-"
+  self_heal_controllers:
+    - { name: argocd, path: infra/mesh, self_heal: true }
+
+timezone:
+  store: UTC
+  display: "+06:00"           # Bangladesh Standard Time

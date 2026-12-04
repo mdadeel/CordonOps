@@ -56,3 +56,26 @@ def test_job_queue_atomic_claim(tmp_path) -> None:
     assert store.claim() is None
 
     store.complete(j1, {"ok": True})
+
+
+def test_turso_http_pipeline_backend() -> None:
+    import httpx
+    import respx
+
+    from cha_bagan.adapters.persistence.sqlite import SqliteStore
+
+    with respx.mock:
+        route = respx.post("https://example-turso.turso.io/v2/pipeline").mock(
+            return_value=httpx.Response(
+                200,
+                json={"results": [{"type": "ok", "response": {"result": {"cols": [{"name": "1"}], "rows": [[{"type": "integer", "value": "1"}]]}}}]},
+            )
+        )
+        tstore = SqliteStore(
+            "cha_bagan.db",
+            turso_url="libsql://example-turso.turso.io",
+            turso_token="tok",
+        )
+        assert tstore.backend == "turso"
+        assert tstore.ping() == {"ok": True, "backend": "turso"}
+        assert route.called

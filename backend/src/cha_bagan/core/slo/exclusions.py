@@ -289,3 +289,47 @@ def is_low_traffic_suppressed(
 ) -> bool:
     """Suppress paging when request volume is below the configured minimum threshold."""
     return len(observations) < min_requests
+
+
+def compute_latency_p99(
+    metrics: Sequence[MetricSeries],
+    observations: Sequence[RequestObservation],
+) -> float:
+    """Estimate p99 latency in ms from histogram buckets or request observations."""
+    buckets: list[tuple[float, float]] = []
+    for m in metrics:
+        if m.name == "istio_request_duration_milliseconds_bucket":
+            le_raw = m.labels.get("le", "")
+            bound = float("inf") if le_raw == "+Inf" else float(le_raw or 0)
+            buckets.append((bound, m.value))
+    if buckets:
+        buckets.sort(key=lambda x: x[0])
+        total = max((v for _, v in buckets), default=0.0)
+        if total > 0:
+            target = 0.99 * total
+            for bound, count in buckets:
+                if count >= target:
+                    return 1000.0 if bound == float("inf") else bound
+    if not observations:
+        return 0.0
+    latencies = sorted(obs.latency_ms for obs in observations)
+    idx = min(len(latencies) - 1, int(0.99 * len(latencies)))
+    return float(latencies[idx])
+
+
+def compute_timeslices_burn(
+    good_per_slice: Sequence[float],
+    bad_per_slice: Sequence[float],
+    *,
+    objective: float = 0.999,
+) -> float:
+    """Compute timeslices-based burn rate (fraction of bad minutes / error budget)."""
+    total_slices = min(len(good_per_slice), len(bad_per_slice))
+    if total_slices == 0:
+        return 0.0
+    bad_slices = 0
+    for g, b in zip(good_per_slice[:total_slices], bad_per_slice[:total_slices]):
+        tot = g + b
+        if tot > 0 and (b / tot) > (1.0 - objective):
+            bad_slices += 1
+    return round((bad_slices / total_slices) / (1.0 - objective), 2)

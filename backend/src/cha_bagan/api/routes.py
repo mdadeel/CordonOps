@@ -37,6 +37,18 @@ class ReasoningModeRequest(BaseModel):
     mode: Literal["rules", "llm", "fault"]
 
 
+class AutonomyRequest(BaseModel):
+    level: Literal["L0", "L1", "L2", "L3"]
+    actor: str = "operator"
+
+
+class OverrideRequest(BaseModel):
+    object_ref: str | None = None
+    field: str | None = None
+    note: str = ""
+    actor: str = "operator"
+
+
 def _conflict_response(exc: service.ConflictError) -> JSONResponse:
     return JSONResponse(
         status_code=409,
@@ -185,3 +197,57 @@ def get_notifications() -> dict[str, Any]:
 @router.get("/acceptance")
 def get_acceptance_scorecard() -> dict[str, Any]:
     return service.evaluate_acceptance_scorecard()
+
+
+@router.get("/slo/export")
+def export_slo(format: Literal["openslo", "prometheus"] = "openslo") -> dict[str, str]:
+    return {"format": format, "yaml": service.export_slo_spec(format)}
+
+
+@router.get("/obs/health")
+def get_obs_health() -> dict[str, Any]:
+    return service.get_obs_health()
+
+
+@router.get("/health/db")
+def get_db_health() -> dict[str, Any]:
+    return service.get_store().ping()
+
+
+@router.get("/calibration")
+def get_calibration() -> dict[str, Any]:
+    return service.get_calibration_report()
+
+
+@router.get("/incidents/{incident_id}/pir")
+def get_incident_pir(incident_id: str) -> dict[str, Any]:
+    try:
+        return service.get_incident_pir(incident_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"Incident {incident_id!r} not found") from exc
+
+
+@router.post("/incidents/{incident_id}/autonomy")
+def set_autonomy(incident_id: str, body: AutonomyRequest) -> dict[str, Any]:
+    _require_operator(body.actor)
+    try:
+        inc = service.set_incident_autonomy(incident_id, body.level, actor=body.actor)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"Incident {incident_id!r} not found") from exc
+    return {"incident": inc}
+
+
+@router.post("/incidents/{incident_id}/override")
+def override_incident(incident_id: str, body: OverrideRequest) -> dict[str, Any]:
+    _require_operator(body.actor)
+    try:
+        inc = service.override_incident_decision(
+            incident_id,
+            object_ref=body.object_ref,
+            field=body.field,
+            note=body.note,
+            actor=body.actor,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"Incident {incident_id!r} not found") from exc
+    return {"incident": inc}

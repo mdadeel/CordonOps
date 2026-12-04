@@ -6,10 +6,11 @@ import json
 import os
 import sqlite3
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 import httpx
 
@@ -88,11 +89,26 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _turso_arg(val: object) -> dict[str, object]:
+class _TursoRow(dict):
+    """Dict-like row matching sqlite3.Row key access."""
+
+
+class _TursoCursor:
+    def __init__(self, rows: list[_TursoRow]) -> None:
+        self._rows = rows
+
+    def fetchall(self) -> list[_TursoRow]:
+        return self._rows
+
+    def fetchone(self) -> _TursoRow | None:
+        return self._rows[0] if self._rows else None
+
+
+def _encode_arg(val: Any) -> dict[str, Any]:
     if val is None:
         return {"type": "null"}
     if isinstance(val, bool):
-        return {"type": "integer", "value": str(int(val))}
+        return {"type": "integer", "value": "1" if val else "0"}
     if isinstance(val, int):
         return {"type": "integer", "value": str(val)}
     if isinstance(val, float):
@@ -100,93 +116,103 @@ def _turso_arg(val: object) -> dict[str, object]:
     return {"type": "text", "value": str(val)}
 
 
-class _TursoCursor:
-    def __init__(self, rows: list[dict[str, object]]) -> None:
-        self._rows = rows
-
-    def fetchall(self) -> list[dict[str, object]]:
-        return self._rows
-
-    def fetchone(self) -> dict[str, object] | None:
-        return self._rows[0] if self._rows else None
+def _decode_cell(cell: Mapping[str, Any]) -> Any:
+    ctype = cell.get("type")
+    if ctype == "null":
+        return None
+    val = cell.get("value")
+    if ctype == "integer" and val is not None:
+        return int(val)
+    if ctype == "float" and val is not None:
+        return float(val)
+    return val
 
 
 class _TursoConnection:
-    """Minimal sqlite3-compatible wrapper over Turso's HTTP /v2/pipeline API."""
+    """Minimal sqlite3.Connection-compatible adapter over Turso's /v2/pipeline HTTP API."""
 
     def __init__(self, url: str, token: str) -> None:
-        http_url = url.replace("libsql://", "https://").rstrip("/")
-        self._endpoint = f"{http_url}/v2/pipeline"
+        base = url.replace("libsql://", "https://").rstrip("/")
+        self._endpoint = f"{base}/v2/pipeline"
         self._headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
-
-    def execute(self, sql: str, params: Sequence[object] = ()) -> _TursoCursor:
-        stmt: dict[str, object] = {"sql": sql}
-        if params:
-            stmt["args"] = [_turso_arg(p) for p in params]
-        resp = httpx.post(
-            self._endpoint,
-            headers=self._headers,
-            json={"requests": [{"type": "execute", "stmt": stmt}, {"type": "close"}]},
-            timeout=15.0,
-        )
-        resp.raise_for_status()
-        res = resp.json()["results"][0]
-        if res.get("type") == "error":
-            raise RuntimeError(res["error"].get("message", "Turso query error"))
-        exec_res = res["response"]["result"]
-        cols = [c["name"] for c in exec_res.get("cols", [])]
-        rows: list[dict[str, object]] = []
-        for raw_row in exec_res.get("rows", []):
-            row: dict[str, object] = {}
-            for col, cell in zip(cols, raw_row):
-                if cell.get("type") == "null":
-                    row[col] = None
-                elif cell.get("type") == "integer":
-                    row[col] = int(cell["value"])
-                elif cell.get("type") == "float":
-                    row[col] = float(cell["value"])
-                else:
-                    row[col] = cell.get("value")
-            rows.append(row)
-        return _TursoCursor(rows)
-
-    def executescript(self, script: str) -> None:
-        for stmt in script.split(";"):
-            s = stmt.strip()
-            if not s or s.upper().startswith("PRAGMA"):
-                continue
-            self.execute(s)
-
-    def commit(self) -> None:
-        pass
-
-    def rollback(self) -> None:
-        pass
-
-    def close(self) -> None:
-        pass
 
     def __enter__(self) -> _TursoConnection:
         return self
 
     def __exit__(self, *args: object) -> None:
-        pass
+        return None
+
+    def close(self) -> None:
+        return None
+
+    def _post(self, requests: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        resp = httpx.post(
+            self._endpoint,
+            headers=self._headers,
+            json={"requests": [*requests, {"type": "close"}]},
+            timeout=10.0,
+        )
+        resp.raise_for_status()
+        results = resp.json().get("results", [])
+        for r in results:
+            if r.get("type") == "error":
+                raise RuntimeError(r.get("error", {}).get("message", "Turso query error"))
+        return results
+
+    def execute(self, sql: str, params: tuple[Any, ...] = ()) -> _TursoCursor:
+        stmt: dict[str, Any] = {"sql": sql}
+        if params:
+            stmt["args"] = [_encode_arg(p) for p in params]
+        results = self._post([{"type": "execute", "stmt": stmt}])
+        res = (results[0].get("response") or {}).get("result") or {}
+        cols = [c.get("name", "") for c in res.get("cols") or []]
+        rows = [
+            _TursoRow({col: _decode_cell(cell) for col, cell in zip(cols, row)})
+            for row in res.get("rows") or []
+        ]
+        return _TursoCursor(rows)
+
+    def executescript(self, script: str) -> None:
+        reqs = []
+        for raw_stmt in script.split(";"):
+            stmt = raw_stmt.strip()
+            if not stmt or stmt.upper().startswith("PRAGMA"):
+                continue
+            reqs.append({"type": "execute", "stmt": {"sql": stmt}})
+        if reqs:
+            self._post(reqs)
 
 
 class SqliteStore:
-    """Thread-safe SQLite WAL / Turso store implementing AuditStore, JobQueue, AI cache, and Kill Switch."""
+    """Thread-safe SQLite WAL / Turso HTTP store implementing AuditStore, JobQueue, AI cache, and Kill Switch."""
 
-    def __init__(self, db_path: str | Path = "cha_bagan.db") -> None:
+    def __init__(
+        self,
+        db_path: str | Path = "cha_bagan.db",
+        *,
+        turso_url: str | None = None,
+        turso_token: str | None = None,
+    ) -> None:
         self.db_path = str(db_path)
-        self._turso_url = os.getenv("TURSO_DATABASE_URL", "").strip()
-        self._turso_token = os.getenv("TURSO_AUTH_TOKEN", "").strip()
+        self._turso_url = turso_url if turso_url is not None else os.getenv("TURSO_DATABASE_URL", "")
+        self._turso_token = turso_token if turso_token is not None else os.getenv("TURSO_AUTH_TOKEN", "")
+        self._use_turso = bool(self._turso_url and self._turso_token and self.db_path == str(db_path))
+        # Only use Turso when no explicit local pytest tmp_path was passed, or when explicitly passed turso_url
+        if turso_url is None and self.db_path not in ("cha_bagan.db", "/tmp/cha_bagan.db") and not str(self.db_path).endswith("cha_bagan.db"):
+            self._use_turso = False
         self._init_db()
 
-    def _use_turso(self) -> bool:
-        return bool(self._turso_url and self._turso_token and self.db_path == "cha_bagan.db")
+    @property
+    def backend(self) -> str:
+        return "turso" if self._use_turso else "sqlite"
+
+    def ping(self) -> dict[str, Any]:
+        with closing(self._connect()) as conn, conn:
+            conn.execute("SELECT 1")
+        return {"ok": True, "backend": self.backend}
 
     def _connect(self) -> sqlite3.Connection | _TursoConnection:
-        if self._use_turso():
+        if self._use_turso:
             return _TursoConnection(self._turso_url, self._turso_token)
         conn = sqlite3.connect(self.db_path, check_same_thread=False, timeout=5.0)
         conn.row_factory = sqlite3.Row

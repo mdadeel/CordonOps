@@ -31,6 +31,19 @@ export interface MerchantSli {
   status: 'OK' | 'CRITICAL'
 }
 
+export interface TrajectoryStep {
+  step: number
+  phase: 'Observe' | 'Plan' | 'Act' | 'Reflect'
+  tool: string
+  arguments: Record<string, unknown>
+  input_digest: string
+  reasoning_summary: string
+  result: Record<string, unknown>
+  guardrail_decision: string
+  duration_ms: number
+  tokens: number
+}
+
 export interface GuardrailBlock {
   blocked: boolean
   fault_id?: string | null
@@ -132,6 +145,8 @@ export interface Incident {
   injectionHits?: string[]
   guardrailBlock?: GuardrailBlock | null
   fallbackReason?: string | null
+  autonomyLevel?: 'L0' | 'L1' | 'L2' | 'L3'
+  trajectory?: TrajectoryStep[]
 }
 
 export interface Approval {
