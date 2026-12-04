@@ -1,0 +1,17 @@
+Metadata-Version: 2.4
+Name: cha-bagan-ops
+Version: 0.1.0
+Summary: Bounded incident-response agent with hexagonal architecture
+Requires-Python: >=3.11
+Requires-Dist: fastapi>=0.115.0
+Requires-Dist: uvicorn[standard]>=0.32.0
+Requires-Dist: pydantic>=2.9.0
+Requires-Dist: pydantic-settings>=2.6.0
+Requires-Dist: sqlalchemy>=2.0.35
+Requires-Dist: alembic>=1.13.3
+Requires-Dist: pyyaml>=6.0.2
+Requires-Dist: httpx>=0.27.2
+Provides-Extra: dev
+Requires-Dist: pytest>=8.3.0; extra == "dev"
+Requires-Dist: respx>=0.21.1; extra == "dev"
+Requires-Dist: ruff>=0.7.0; extra == "dev"
