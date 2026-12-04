@@ -12,7 +12,7 @@ const TONES: Record<Tone, string> = {
   sky: 'bg-sky-50 text-sky-800 ring-sky-200',
   blue: 'bg-blue-50 text-[#1D4ED8] ring-blue-200',
   green: 'bg-emerald-50 text-emerald-800 ring-emerald-200',
-  violet: 'bg-fuchsia-50 text-fuchsia-800 ring-fuchsia-200',
+  violet: 'bg-purple-50 text-purple-800 ring-purple-200',
 }
 
 export function Badge({ tone = 'neutral', children }: { tone?: Tone; children: ReactNode }) {
@@ -114,11 +114,11 @@ export function PageHeader({
   actions?: ReactNode
 }) {
   return (
-    <header className="flex flex-wrap items-end justify-between gap-4 border-b border-[#E2E8F0] pb-4">
+    <header className="flex flex-wrap items-end justify-between gap-3 border-b border-[#E2E8F0] pb-3">
       <div className="min-w-0">
         {breadcrumbs && breadcrumbs.length > 0 && <Breadcrumbs items={breadcrumbs} />}
-        <h1 className="text-2xl font-semibold tracking-tight text-[#172033]">{title}</h1>
-        {subtitle && <p className="mt-1 text-sm text-[#64748B]">{subtitle}</p>}
+        <h1 className="text-xl font-semibold tracking-tight text-[#172033]">{title}</h1>
+        {subtitle && <p className="mt-0.5 text-sm text-[#64748B]">{subtitle}</p>}
       </div>
       {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
     </header>
@@ -166,7 +166,7 @@ export function Panel({
       aria-labelledby={id ? `${id}-title` : undefined}
       className={`rounded-lg border border-[#E2E8F0] bg-white ${className}`}
     >
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] bg-[#F8FAFC]/60 px-4 py-3">
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] bg-[#F8FAFC]/60 px-3.5 py-2.5">
         <div>
           <h2 id={id ? `${id}-title` : undefined} className="text-sm font-semibold text-[#172033]">
             {title}
@@ -175,7 +175,7 @@ export function Panel({
         </div>
         {actions && <div className="flex items-center gap-2">{actions}</div>}
       </header>
-      <div className="p-4">{children}</div>
+      <div className="p-3.5">{children}</div>
     </section>
   )
 }
@@ -187,7 +187,7 @@ const KPI_ACCENT: Record<Tone, string> = {
   sky: 'border-[#E2E8F0] border-l-4 border-l-sky-600',
   blue: 'border-[#E2E8F0] border-l-4 border-l-[#2563EB]',
   green: 'border-[#E2E8F0] border-l-4 border-l-emerald-600',
-  violet: 'border-[#E2E8F0] border-l-4 border-l-fuchsia-600',
+  violet: 'border-[#E2E8F0] border-l-4 border-l-purple-600',
 }
 
 const KPI_VAL: Record<Tone, string> = {
@@ -197,7 +197,7 @@ const KPI_VAL: Record<Tone, string> = {
   sky: 'text-sky-800',
   blue: 'text-[#1D4ED8]',
   green: 'text-emerald-700',
-  violet: 'text-fuchsia-800',
+  violet: 'text-purple-800',
 }
 
 export function Kpi({
@@ -212,7 +212,7 @@ export function Kpi({
   tone?: Tone
 }) {
   return (
-    <div className={`rounded-lg border bg-white px-4 py-3 ${KPI_ACCENT[tone]}`}>
+    <div className={`rounded-lg border bg-white px-3 py-2.5 ${KPI_ACCENT[tone]}`}>
       <dt className="text-xs font-medium text-[#64748B]">{label}</dt>
       <dd className={`mt-1 font-mono text-xl font-semibold tabular-nums ${KPI_VAL[tone]}`}>{value}</dd>
       {sub && <dd className="mt-0.5 text-xs text-[#64748B]">{sub}</dd>}
@@ -229,7 +229,7 @@ const METER_FILL: Record<Tone, string> = {
   sky: 'bg-sky-600',
   blue: 'bg-[#2563EB]',
   green: 'bg-emerald-600',
-  violet: 'bg-fuchsia-600',
+  violet: 'bg-purple-600',
 }
 
 export function MeterBar({
@@ -381,7 +381,7 @@ export function Th({ children, align = 'left' }: { children: ReactNode; align?: 
   return (
     <th
       scope="col"
-      className={`bg-[#F8FAFC] px-3 py-2.5 text-xs font-medium text-[#64748B] ${align === 'right' ? 'text-right' : 'text-left'}`}
+      className={`bg-[#F8FAFC] px-3 py-2 text-xs font-medium text-[#64748B] ${align === 'right' ? 'text-right' : 'text-left'}`}
     >
       {children}
     </th>
@@ -398,7 +398,7 @@ export function Td({
   className?: string
 }) {
   return (
-    <td className={`px-3 py-2.5 align-top text-sm text-[#172033] ${align === 'right' ? 'text-right tabular-nums' : ''} ${className}`}>
+    <td className={`px-3 py-2 align-top text-sm text-[#172033] ${align === 'right' ? 'text-right tabular-nums' : ''} ${className}`}>
       {children}
     </td>
   )

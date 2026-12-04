@@ -1,6 +1,7 @@
-import { useState } from 'react'
-import { exportSloSpec } from '../api/client'
+import { useEffect, useState } from 'react'
+import { exportSloSpec, getObservations } from '../api/client'
 import { useIncidents, useSample, useServices, useSloConfig } from '../api/queries'
+import type { ObservationsReport } from '../types'
 import {
   Badge,
   Button,
@@ -47,6 +48,53 @@ export function Budget() {
   const [exportPending, setExportPending] = useState(false)
   const [exportError, setExportError] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
+
+  const [calcService, setCalcService] = useState<string>('')
+  const [calcTotalRequests, setCalcTotalRequests] = useState<number>(10000)
+  const [calcRawFailures, setCalcRawFailures] = useState<number>(150)
+  const [calcCanaryExcluded, setCalcCanaryExcluded] = useState<number>(20)
+  const [calcRatelimitExcluded, setCalcRatelimitExcluded] = useState<number>(30)
+  const [calcRetryExcluded, setCalcRetryExcluded] = useState<number>(10)
+  const [obsReport, setObsReport] = useState<ObservationsReport | null>(null)
+  const [obsPending, setObsPending] = useState<boolean>(false)
+  const [obsError, setObsError] = useState<string | null>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    const timer = setTimeout(() => {
+      setObsPending(true)
+      setObsError(null)
+      getObservations({
+        service_name: calcService.trim() || undefined,
+        total_requests: calcTotalRequests,
+        raw_failures: calcRawFailures,
+        canary_excluded: calcCanaryExcluded,
+        ratelimit_excluded: calcRatelimitExcluded,
+        retry_excluded: calcRetryExcluded,
+      })
+        .then((report) => {
+          if (!cancelled) setObsReport(report)
+        })
+        .catch((err) => {
+          if (!cancelled) setObsError(err instanceof Error ? err.message : String(err))
+        })
+        .finally(() => {
+          if (!cancelled) setObsPending(false)
+        })
+    }, 150)
+
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [
+    calcService,
+    calcTotalRequests,
+    calcRawFailures,
+    calcCanaryExcluded,
+    calcRatelimitExcluded,
+    calcRetryExcluded,
+  ])
 
   if (isPending) return <LoadingState>Loading error budget…</LoadingState>
   if (isError) {
@@ -104,9 +152,33 @@ export function Budget() {
   }
 
   const services = svcDirectory?.services ?? []
+  const edgePath = Array.isArray(svcDirectory?.edge_path) ? svcDirectory.edge_path : []
+  const knownServiceIds = Array.from(
+    new Set([...sloServiceEntries.map(([id]) => id), ...services.map((s) => s.id)]),
+  )
+
+  const handleRecalculateObservations = async () => {
+    setObsPending(true)
+    setObsError(null)
+    try {
+      const report = await getObservations({
+        service_name: calcService.trim() || undefined,
+        total_requests: calcTotalRequests,
+        raw_failures: calcRawFailures,
+        canary_excluded: calcCanaryExcluded,
+        ratelimit_excluded: calcRatelimitExcluded,
+        retry_excluded: calcRetryExcluded,
+      })
+      setObsReport(report)
+    } catch (err) {
+      setObsError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setObsPending(false)
+    }
+  }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       <PageHeader
         title="Error budget"
         subtitle={
@@ -308,6 +380,198 @@ export function Budget() {
         </Panel>
       )}
 
+      <Panel
+        id="sli-calculator"
+        title="SLI & Exclusion Calculator"
+        description="Live backend computation from GET /api/observations across traffic volume, raw failures, and exclusion rules."
+        actions={
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={obsPending}
+            onClick={() => void handleRecalculateObservations()}
+          >
+            {obsPending ? 'Calculating…' : 'Recalculate'}
+          </Button>
+        }
+      >
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+            <label className="flex flex-col gap-1 text-xs text-[#64748B]">
+              <span>Service</span>
+              {knownServiceIds.length > 0 ? (
+                <select
+                  aria-label="Calculator service"
+                  value={calcService}
+                  onChange={(e) => setCalcService(e.target.value)}
+                  className="rounded border border-[#E2E8F0] bg-white px-2 py-1.5 font-mono text-xs text-[#172033]"
+                >
+                  <option value="">Default</option>
+                  {knownServiceIds.map((id) => (
+                    <option key={id} value={id}>
+                      {id}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  aria-label="Calculator service"
+                  type="text"
+                  value={calcService}
+                  placeholder="default"
+                  onChange={(e) => setCalcService(e.target.value)}
+                  className="rounded border border-[#E2E8F0] bg-white px-2 py-1.5 font-mono text-xs text-[#172033]"
+                />
+              )}
+            </label>
+            <label className="flex flex-col gap-1 text-xs text-[#64748B]">
+              <span>Total requests</span>
+              <input
+                aria-label="Total requests"
+                type="number"
+                min={0}
+                value={calcTotalRequests}
+                onChange={(e) => setCalcTotalRequests(Math.max(0, Number(e.target.value) || 0))}
+                className="rounded border border-[#E2E8F0] bg-white px-2 py-1.5 font-mono text-xs text-[#172033]"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-xs text-[#64748B]">
+              <span>Raw failures</span>
+              <input
+                aria-label="Raw failures"
+                type="number"
+                min={0}
+                value={calcRawFailures}
+                onChange={(e) => setCalcRawFailures(Math.max(0, Number(e.target.value) || 0))}
+                className="rounded border border-[#E2E8F0] bg-white px-2 py-1.5 font-mono text-xs text-[#172033]"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-xs text-[#64748B]">
+              <span>Canary excluded</span>
+              <input
+                aria-label="Canary excluded"
+                type="number"
+                min={0}
+                value={calcCanaryExcluded}
+                onChange={(e) => setCalcCanaryExcluded(Math.max(0, Number(e.target.value) || 0))}
+                className="rounded border border-[#E2E8F0] bg-white px-2 py-1.5 font-mono text-xs text-[#172033]"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-xs text-[#64748B]">
+              <span>Rate-limit excluded</span>
+              <input
+                aria-label="Rate-limit excluded"
+                type="number"
+                min={0}
+                value={calcRatelimitExcluded}
+                onChange={(e) => setCalcRatelimitExcluded(Math.max(0, Number(e.target.value) || 0))}
+                className="rounded border border-[#E2E8F0] bg-white px-2 py-1.5 font-mono text-xs text-[#172033]"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-xs text-[#64748B]">
+              <span>Retry excluded</span>
+              <input
+                aria-label="Retry excluded"
+                type="number"
+                min={0}
+                value={calcRetryExcluded}
+                onChange={(e) => setCalcRetryExcluded(Math.max(0, Number(e.target.value) || 0))}
+                className="rounded border border-[#E2E8F0] bg-white px-2 py-1.5 font-mono text-xs text-[#172033]"
+              />
+            </label>
+          </div>
+
+          {obsError && (
+            <ErrorState
+              title="Observation calculation failed"
+              message={obsError}
+              onRetry={() => void handleRecalculateObservations()}
+            />
+          )}
+
+          {obsReport && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge tone={obsReport.page ? 'red' : 'green'}>
+                  {obsReport.page ? 'Page firing' : 'No page'}
+                </Badge>
+                <Badge tone={obsReport.low_traffic_guarded ? 'amber' : 'neutral'}>
+                  {obsReport.low_traffic_guarded ? 'Low-traffic guarded' : 'Traffic sufficient'}
+                </Badge>
+                <Badge tone="neutral">Source: {obsReport.source}</Badge>
+              </div>
+
+              <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <MetricCard
+                  label="User-visible error rate"
+                  value={fmtPct(obsReport.user_visible_error_rate, 3)}
+                  tone={obsReport.page ? 'red' : 'blue'}
+                  sub={`${fmtInt(obsReport.user_visible_failures)} / ${fmtInt(obsReport.total_requests)} reqs (raw ${fmtPct(obsReport.raw_error_rate, 3)})`}
+                />
+                <MetricCard
+                  label="Burn rate"
+                  value={fmtBurn(obsReport.burn_rate)}
+                  tone={obsReport.page ? 'red' : obsReport.burn_rate >= 1 ? 'amber' : 'green'}
+                  sub={`Objective ${fmtPct(obsReport.objective, 1)}`}
+                />
+                <MetricCard
+                  label="Error budget remaining"
+                  value={fmtPct(obsReport.error_budget_remaining, 2)}
+                  tone={
+                    obsReport.error_budget_remaining <= 0.25
+                      ? 'red'
+                      : obsReport.error_budget_remaining <= 0.75
+                        ? 'amber'
+                        : 'green'
+                  }
+                  sub={`Budget ${fmtInt(obsReport.error_budget)} failures`}
+                />
+                <MetricCard
+                  label="Excluded failures"
+                  value={fmtInt(
+                    obsReport.exclusions.canary +
+                      obsReport.exclusions.ratelimit_429 +
+                      obsReport.exclusions.retry_amplification,
+                  )}
+                  sub={`canary ${fmtInt(obsReport.exclusions.canary)} · 429 ${fmtInt(obsReport.exclusions.ratelimit_429)} · retry ${fmtInt(obsReport.exclusions.retry_amplification)}`}
+                />
+              </dl>
+
+              {obsReport.merchants.length > 0 && (
+                <DataTable
+                  caption="Merchant SLI breakdown for calculated observations"
+                  minWidthClass="min-w-[30rem]"
+                  className="-mx-4 -mb-4"
+                >
+                  <thead>
+                    <tr>
+                      <Th>Merchant</Th>
+                      <Th align="right">Requests</Th>
+                      <Th align="right">Errors</Th>
+                      <Th align="right">Error rate</Th>
+                      <Th>Status</Th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E2E8F0]/60">
+                    {obsReport.merchants.map((m) => (
+                      <tr key={m.merchant_id}>
+                        <Td className="font-mono">{m.merchant_id}</Td>
+                        <Td align="right" className="font-mono">{fmtInt(m.requests)}</Td>
+                        <Td align="right" className="font-mono">{fmtInt(m.errors)}</Td>
+                        <Td align="right" className="font-mono">{fmtPct(m.error_rate, 2)}</Td>
+                        <Td>
+                          <Badge tone={m.status === 'CRITICAL' ? 'red' : 'green'}>{m.status}</Badge>
+                        </Td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </DataTable>
+              )}
+            </div>
+          )}
+        </div>
+      </Panel>
+
       <Panel id="exclusions" title="Exclusions applied" description="Requests removed from the user-visible rate, by rule.">
         {incidentsError ? (
           <ErrorState
@@ -411,38 +675,67 @@ export function Budget() {
         />
       )}
 
-      {services.length > 0 && (
+      {(services.length > 0 || edgePath.length > 0) && (
         <Panel id="services" title="Service directory" description="Edge-path membership and downstream dependencies from config/services.yaml.">
-          <DataTable
-            caption="Service directory with owners, edge-path status, and dependencies"
-            minWidthClass="min-w-[36rem]"
-            className="-m-4"
-          >
-            <thead>
-              <tr>
-                <Th>Service</Th>
-                <Th>Owner</Th>
-                <Th>Edge path</Th>
-                <Th>Depends on</Th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#E2E8F0]/60">
-              {services.map((svc) => (
-                <tr key={svc.id}>
-                  <Td className="font-mono">{svc.id}</Td>
-                  <Td className="font-mono text-xs text-[#64748B]">{svc.owner}</Td>
-                  <Td>
-                    <Badge tone={svc.edge_path ? 'blue' : 'neutral'}>
-                      {svc.edge_path ? 'Edge path' : 'Off-edge'}
-                    </Badge>
-                  </Td>
-                  <Td className="font-mono text-xs text-[#64748B]">
-                    {svc.depends_on?.length ? svc.depends_on.join(', ') : '—'}
-                  </Td>
+          {edgePath.length > 0 && (
+            <div className="mb-4 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2">
+              <div className="mb-1.5 text-[11px] font-medium uppercase tracking-wide text-[#64748B]">
+                Edge path topology
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                {edgePath.map((stage, idx) => (
+                  <span key={`stage-${idx}`} className="inline-flex flex-wrap items-center gap-1.5">
+                    {idx > 0 && <span aria-hidden="true" className="text-[#94A3B8]">→</span>}
+                    {Array.isArray(stage) ? (
+                      <span className="inline-flex flex-wrap items-center gap-1 rounded border border-[#E2E8F0] bg-white px-1.5 py-0.5">
+                        {stage.map((svcName) => (
+                          <Badge key={String(svcName)} tone="blue">
+                            <span className="font-mono">{String(svcName)}</span>
+                          </Badge>
+                        ))}
+                      </span>
+                    ) : (
+                      <Badge tone="blue">
+                        <span className="font-mono">{String(stage)}</span>
+                      </Badge>
+                    )}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+          {services.length > 0 && (
+            <DataTable
+              caption="Service directory with owners, edge-path status, and dependencies"
+              minWidthClass="min-w-[36rem]"
+              className={edgePath.length > 0 ? '-mx-4 -mb-4' : '-m-4'}
+            >
+              <thead>
+                <tr>
+                  <Th>Service</Th>
+                  <Th>Owner</Th>
+                  <Th>Edge path</Th>
+                  <Th>Depends on</Th>
                 </tr>
-              ))}
-            </tbody>
-          </DataTable>
+              </thead>
+              <tbody className="divide-y divide-[#E2E8F0]/60">
+                {services.map((svc) => (
+                  <tr key={svc.id}>
+                    <Td className="font-mono">{svc.id}</Td>
+                    <Td className="font-mono text-xs text-[#64748B]">{svc.owner}</Td>
+                    <Td>
+                      <Badge tone={svc.edge_path ? 'blue' : 'neutral'}>
+                        {svc.edge_path ? 'Edge path' : 'Off-edge'}
+                      </Badge>
+                    </Td>
+                    <Td className="font-mono text-xs text-[#64748B]">
+                      {svc.depends_on?.length ? svc.depends_on.join(', ') : '—'}
+                    </Td>
+                  </tr>
+                ))}
+              </tbody>
+            </DataTable>
+          )}
         </Panel>
       )}
     </div>

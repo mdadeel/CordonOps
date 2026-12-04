@@ -27,7 +27,17 @@ def verify_remediation(
     check_cause_removed: Callable[[], bool] | None = None,
 ) -> VerificationResult:
     """Run Stage 1 (immediate) and Stage 2 (after hold_seconds) health verification."""
-    cause_removed = check_cause_removed() if check_cause_removed is not None else True
+    if check_cause_removed is None:
+        return VerificationResult(
+            passed=False,
+            stage="cause",
+            immediate_ok=False,
+            hold_ok=False,
+            cause_removed=False,
+            symptom_cleared=False,
+            reason="Cause removal check is unavailable.",
+        )
+    cause_removed = check_cause_removed()
     if not cause_removed:
         return VerificationResult(
             passed=False,

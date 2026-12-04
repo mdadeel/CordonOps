@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from collections import Counter
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -60,6 +62,29 @@ class SelfTelemetry:
                 "value": self_heal_reverts,
             },
         ]
+
+    def prometheus_text(self) -> str:
+        """Expose bounded self-telemetry as Prometheus text for the local Collector receiver."""
+        status = self.snapshot()["dead_mans_switch"]["status"]
+        counts = Counter((span.kind, span.status) for span in self.spans)
+        lines = [
+            "# HELP cha_bagan_dead_mans_switch_up Whether the platform heartbeat is fresh.",
+            "# TYPE cha_bagan_dead_mans_switch_up gauge",
+            f"cha_bagan_dead_mans_switch_up {1 if status == 'alive' else 0}",
+            "# HELP cha_bagan_degraded_mode Whether an adapter reported degraded operation.",
+            "# TYPE cha_bagan_degraded_mode gauge",
+            f"cha_bagan_degraded_mode {1 if self.degraded_reasons else 0}",
+            "# HELP cha_bagan_buffered_spans Number of recent self-telemetry spans retained.",
+            "# TYPE cha_bagan_buffered_spans gauge",
+            f"cha_bagan_buffered_spans {len(self.spans)}",
+            "# HELP cha_bagan_spans_by_kind_status Recent spans by operation kind and status.",
+            "# TYPE cha_bagan_spans_by_kind_status gauge",
+        ]
+        lines.extend(
+            f"cha_bagan_spans_by_kind_status{{kind={json.dumps(kind)},status={json.dumps(span_status)}}} {count}"
+            for (kind, span_status), count in sorted(counts.items())
+        )
+        return "\n".join(lines) + "\n"
 
     def snapshot(
         self,

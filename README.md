@@ -130,6 +130,60 @@ uvicorn cha_bagan.main:app --host 127.0.0.1 --port 8002 &
 nginx -c "$(pwd)/../deploy/nginx.conf"
 ```
 
+With both API instances and the worker using the same `CHA_BAGAN_DB`, verify shared idempotency across instances:
+
+```powershell
+cd backend
+.\.venv\Scripts\python.exe ..\tools\smoke_multi_instance.py
+```
+
+This smoke script checks `/ready`, loads A through instance 1, approves through instance 2, executes/replays the same key through different instances, verifies and closes. It does not kill an API process; the failure/retry step still needs a manual demo-machine check.
+
+### Optional Local Telemetry Stack (R7/R9)
+
+This app-owned stack reuses the challenge's pinned Collector/Prometheus/Loki/Tempo versions. Fixture adapters remain the default. The current live mode uses live metrics/logs/traces for correlation while the R8 request SLI remains fixture-derived; the incident response reports the selected sources.
+
+1. Prepare the advanced fixture counters for Prometheus before starting the stack:
+
+```powershell
+New-Item -ItemType Directory -Force deploy/prometheus-data
+python tools/counters_to_openmetrics.py I > scenario-I.om
+docker run --rm --user root -v "${PWD}:/w" --entrypoint promtool prom/prometheus:v2.54.1 `
+  tsdb create-blocks-from openmetrics /w/scenario-I.om /w/deploy/prometheus-data
+```
+
+2. Start the API on port `8001` with live query adapters enabled, then start the stack from another terminal:
+
+```powershell
+cd backend
+$env:METRICS_ADAPTER = "live"
+$env:LOGS_ADAPTER = "live"
+$env:TRACES_ADAPTER = "live"
+uvicorn cha_bagan.main:app --host 0.0.0.0 --port 8001
+```
+
+```powershell
+docker compose -f deploy/telemetry-compose.yml up -d
+python tools/replay_otlp.py I       # keep fixture timestamps; do not use --shift-to-now
+```
+
+3. Replay the scenario through the UI or `POST /api/scenarios/I/load`; inspect `telemetry_sources` and query backend health. The Collector scrapes the app's `/metrics`, receives OTLP logs/traces and exports to Prometheus/Loki/Tempo.
+
+**R7 fault rehearsal (Docker required):**
+
+```powershell
+# Split one trace across independent tail samplers.
+docker compose -f deploy/telemetry-compose.yml -f deploy/telemetry-faults-compose.yml up -d
+python tools/replay_otlp.py I --split
+
+# Separately, stop/restart the Collector for 90 seconds; the API should stay up and label live analysis degraded.
+.\tools\collector-outage.ps1 90
+```
+
+Scenario I also contains a broken-parent trace. Prometheus is intentionally not configured with exemplar storage in this local stack, so exemplars are dropped. Run one fault at a time, then reload the scenario and inspect `telemetry_sources`, gaps, and `/api/obs/health`.
+
+**Boundary:** live collection is opt-in. The app uses live signals for correlation, while the R8 request SLI remains fixture-backed. A missing Collector is detected and causes live evidence to be omitted rather than replaced silently. Docker/Nginx failover and fault-recovery behavior still require a smoke test on the demo machine before claiming them as fully verified.
+
 ### Frontend (Operator Console)
 
 ```bash

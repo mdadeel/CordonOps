@@ -7,7 +7,8 @@ from pathlib import Path
 
 import yaml
 from fastapi import APIRouter, Header, HTTPException
-from pydantic import BaseModel
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict
 
 from cha_bagan.adapters.reasoning.guardrails import sanitize_untrusted_text
 from cha_bagan.api import service
@@ -165,102 +166,65 @@ def analyze_incident(
     }
 
 
-@router.post("/incidents/{incident_id}/actions")
+@router.post("/incidents/{incident_id}/actions", response_model=None)
 def execute_action(
     incident_id: str,
     body: ActionExecRequest,
     x_actor: str | None = Header(default=None, alias="X-Actor"),
-) -> dict[str, object]:
-    """Execute approved action against SqliteStore state with distinct 409 conflict codes."""
+) -> dict[str, object] | JSONResponse:
+    """Delegate execution to persisted approval, kill-switch, and idempotency gates."""
     actor = x_actor or body.actor
     _require_operator(actor)
-
-    store = service.get_store()
-    inc = service.get_ui_incident(incident_id, store)
-
-    if inc is not None:
-        if store.get_kill_switch().get("enabled"):
-            raise HTTPException(
-                status_code=409,
-                detail={"code": "KILL_SWITCH_ACTIVE", "message": "Global Kill Switch is active."},
-            )
-        if not body.approved or not inc.get("approval_granted"):
-            raise HTTPException(
-                status_code=409,
-                detail={"code": "APPROVAL_REQUIRED", "message": "Plan has not been approved."},
-            )
-    elif not body.approved:
-        raise HTTPException(
-            status_code=409,
-            detail={"code": "APPROVAL_REQUIRED", "message": "Plan has not been approved."},
-        )
-
-    chain_code = str((inc.get("chain") or {}).get("code") or "") if inc is not None else ""
-    if body.safety_guard == "human_recent" or chain_code == "HUMAN_OWNED_RECENT_CHANGE":
-        raise HTTPException(
-            status_code=409,
-            detail={"code": "HUMAN_OWNED_RECENT_CHANGE", "message": "Recent human change owns target."},
-        )
-    if body.safety_guard == "argo_self_heal" or chain_code == "CONTROLLER_CONFLICT":
-        raise HTTPException(
-            status_code=409,
-            detail={"code": "CONTROLLER_CONFLICT", "message": "Active GitOps self-heal controller owns target."},
-        )
-
-    if inc is None:
-        raise HTTPException(status_code=404, detail=f"Incident {incident_id!r} not found")
-
     try:
         result = service.execute_incident(
             incident_id,
             idempotency_key=body.idempotency_key,
             actor=actor,
-            store=store,
+            store=service.get_store(),
         )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"Incident {incident_id!r} not found") from exc
     except service.ConflictError as exc:
-        raise HTTPException(
+        return JSONResponse(
             status_code=409,
-            detail={"code": exc.code, "message": exc.message},
-        ) from exc
-
+            content={"code": exc.code, "message": exc.message, "details": exc.details},
+        )
+    replayed = bool(result.get("replayed"))
     return {
         "incident_id": incident_id,
         "idempotency_key": body.idempotency_key,
-        "executed": True,
+        "executed": not replayed,
+        "replayed": replayed,
         "incident": result.get("incident"),
     }
 
 
-@router.post("/incidents/{incident_id}/closure")
+@router.post("/incidents/{incident_id}/closure", response_model=None)
 def close_incident_checked(
     incident_id: str,
     body: ClosureRequest,
     x_actor: str | None = Header(default=None, alias="X-Actor"),
-) -> dict[str, object]:
-    """Close incident only after persisted two-stage verification (409 VERIFICATION_REQUIRED otherwise)."""
+) -> dict[str, object] | JSONResponse:
+    """Delegate closure to persisted remediation and verification checks."""
     actor = x_actor or body.actor
     _require_operator(actor)
-
-    if not body.verification_passed:
+    if not body.note.strip():
         raise HTTPException(
             status_code=409,
-            detail={"code": "VERIFICATION_REQUIRED", "message": "Cause removed, symptom persists or unverified."},
+            detail={"code": "CLOSURE_NOTE_REQUIRED", "message": "Closure note is required."},
         )
-    if not body.actor.strip() or not body.note.strip():
-        raise HTTPException(
-            status_code=409,
-            detail={"code": "CLOSURE_NOTE_REQUIRED", "message": "Actor and note are required."},
-        )
-
-    store = service.get_store()
     try:
-        closed = service.close_incident(incident_id, actor=actor, note=body.note, store=store)
+        closed = service.close_incident(
+            incident_id,
+            actor=actor,
+            note=body.note,
+            store=service.get_store(),
+        )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=f"Incident {incident_id!r} not found") from exc
     except service.ConflictError as exc:
-        raise HTTPException(
+        return JSONResponse(
             status_code=409,
-            detail={"code": exc.code, "message": exc.message},
-        ) from exc
-
+            content={"code": exc.code, "message": exc.message, "details": exc.details},
+        )
     return {"incident_id": incident_id, "status": closed["status"], "incident": closed}

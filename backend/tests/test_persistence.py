@@ -58,6 +58,20 @@ def test_job_queue_atomic_claim(tmp_path) -> None:
     store.complete(j1, {"ok": True})
 
 
+def test_idempotency_is_shared_across_store_instances(tmp_path) -> None:
+    db_path = tmp_path / "shared.db"
+    instance_a = SqliteStore(db_path)
+    instance_b = SqliteStore(db_path)
+
+    assert instance_a.claim_idempotent("shared-action") == ("claimed", None)
+    assert instance_b.claim_idempotent("shared-action") == ("in_progress", None)
+
+    instance_a.complete_idempotent("shared-action", {"applied": True, "effect_count": 1})
+    state, outcome = instance_b.claim_idempotent("shared-action")
+    assert state == "done"
+    assert outcome == {"applied": True, "effect_count": 1}
+
+
 def test_turso_http_pipeline_backend() -> None:
     import httpx
     import respx

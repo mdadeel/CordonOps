@@ -5,7 +5,7 @@ import { useAuditLogs, useKillSwitch, useNotifications, useReadyStatus, useReaso
 import { fmtLocal, fmtPct, fmtUtc } from '../lib/format'
 import { ActiveRoleContext, type ActiveRole } from '../lib/role'
 import { navigate } from '../lib/route'
-import type { NotificationItem } from '../types'
+import type { NotificationItem, ReadyStatus } from '../types'
 import { Badge, Button, ConfirmationDialog, Td, Th } from './ui'
 
 type NavKey = 'incidents' | 'approvals' | 'budget' | 'scorecard'
@@ -81,7 +81,7 @@ function NotificationsMenu({ items }: { items: NotificationItem[] }) {
         className="flex cursor-pointer list-none items-center gap-1.5 rounded border border-[#E2E8F0] bg-white px-2 py-1 text-[#172033] hover:bg-[#F8FAFC]"
       >
         Alerts
-        <span className="rounded bg-[#172033] px-1 text-[10px] font-semibold tabular-nums text-white">
+        <span className={`rounded px-1 text-[10px] font-semibold tabular-nums ${items.length > 0 ? 'bg-[#172033] text-white' : 'bg-[#F1F5F9] text-[#475569]'}`}>
           {items.length}
         </span>
       </summary>
@@ -97,7 +97,7 @@ function NotificationsMenu({ items }: { items: NotificationItem[] }) {
                 <>
                   <div className="flex justify-between gap-2 font-mono text-slate-700">
                     <span className="truncate">{incidentId ?? n.channel}</span>
-                    <span className="shrink-0 text-slate-400">{fmtLocal(n.timestamp)}</span>
+                    <span className="shrink-0 text-[#64748B]">{fmtLocal(n.timestamp)}</span>
                   </div>
                   <p className="text-slate-600">
                     {String(n.payload?.severity ?? '')} · {String(n.payload?.status ?? '')}
@@ -227,7 +227,7 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
   })
 
   const switchMode = useMutation({
-    mutationFn: (mode: ReasoningMode) => setReasoningAdapter(mode),
+    mutationFn: (mode: ReasoningMode) => setReasoningAdapter(mode, role),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['reasoning-adapter'] })
       void qc.invalidateQueries({ queryKey: ['ready'] })
@@ -235,7 +235,7 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
   })
 
   const doReset = useMutation({
-    mutationFn: () => resetDemo(),
+    mutationFn: () => resetDemo(role),
     onSuccess: () => {
       void qc.invalidateQueries()
       setResetNotice(true)
@@ -297,9 +297,9 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
         {/* Desktop sidebar: sticky full-height with non-scrolling pinned footer */}
         <aside
           aria-label="Console navigation"
-          className="sidebar hidden w-60 shrink-0 flex-col border-r border-[#E2E8F0] bg-white md:sticky md:top-0 md:flex md:h-screen md:overflow-hidden"
+          className="sidebar hidden w-52 shrink-0 flex-col border-r border-[#E2E8F0] bg-white md:sticky md:top-0 md:flex md:h-screen md:overflow-hidden"
         >
-          <div className="shrink-0 px-4 py-4">
+          <div className="shrink-0 px-3.5 py-3">
             <a
               href="#/incidents"
               onClick={(e) => {
@@ -312,8 +312,8 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
               <span className="block text-xs text-[#64748B]">Operator console</span>
             </a>
           </div>
-          <nav aria-label="Primary" className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
-            <p className="px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-[#64748B]">
+          <nav aria-label="Primary" className="min-h-0 flex-1 overflow-y-auto px-2.5 pb-2.5">
+            <p className="px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wide text-[#64748B]">
               Workspace
             </p>
             <ul className="space-y-1">
@@ -328,7 +328,7 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
               ))}
             </ul>
           </nav>
-          <footer className="shrink-0 border-t border-slate-200 bg-white px-4 py-3">
+          <footer className="shrink-0 border-t border-slate-200 bg-white px-3.5 py-2.5">
             <SidebarControls {...sidebarProps} />
           </footer>
         </aside>
@@ -362,7 +362,7 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
 
           {/* Sticky topbar: aligned with the content column, status left, controls right */}
           <header className="topbar sticky top-0 z-20 border-b border-[#E2E8F0] bg-white/95 backdrop-blur-xs">
-            <div className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-2 px-4 py-2 md:flex-nowrap md:px-8">
+            <div className="mx-auto flex w-full max-w-7xl flex-wrap items-center justify-between gap-2 px-3 py-2 md:flex-nowrap md:px-5">
               <div className="flex min-w-0 items-center gap-2 text-xs text-slate-600">
                 <span className="whitespace-nowrap">
                   SLO <span className="font-mono font-medium tabular-nums text-slate-800">{sample ? fmtPct(sample.objective, 1) : '—'}</span>{' '}
@@ -371,14 +371,28 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
                 <span title={statusBadge.title}>
                   <Badge tone={statusBadge.tone}>{statusBadge.label}</Badge>
                 </span>
-                {ready?.adapters && (
-                  <span
-                    title={`Active pipeline adapters — metrics: ${ready.adapters.metrics}, reasoning: ${mode}, remediation: ${ready.adapters.remediation}`}
-                    className="hidden truncate font-mono text-[11px] text-slate-500 xl:inline"
-                  >
-                    Pipeline: {ready.adapters.metrics}/{mode}/{ready.adapters.remediation}
-                  </span>
-                )}
+                {ready?.adapters && (() => {
+                  const dbStatus = (ready as ReadyStatus & { db?: string }).db
+                  const adapterSummary = Object.entries(ready.adapters)
+                    .map(([k, v]) => `${k}: ${k === 'reasoning' ? mode : v}`)
+                    .join(', ')
+                  const readyTitle = [
+                    `status: ${ready.status}`,
+                    dbStatus ? `db: ${dbStatus}` : null,
+                    `adapters: ${adapterSummary}`,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')
+                  return (
+                    <span
+                      title={readyTitle}
+                      className="hidden truncate font-mono text-[11px] text-slate-500 xl:inline"
+                    >
+                      Pipeline: {ready.adapters.metrics}/{mode}/{ready.adapters.remediation}
+                      {dbStatus ? ` · db:${dbStatus}` : ''}
+                    </span>
+                  )
+                })()}
                 {pendingApprovals > 0 && (
                   <a
                     href="#/approvals"
@@ -517,7 +531,19 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
                         <Td className="whitespace-nowrap font-mono text-[#172033]">{ev.entity_id}</Td>
                         <Td className="whitespace-nowrap font-mono font-medium text-[#172033]">{ev.event_type}</Td>
                         <Td className="whitespace-nowrap text-[#64748B]">{ev.actor}</Td>
-                        <Td className="font-mono text-[#64748B]">{ev.note ?? '—'}</Td>
+                        <Td className="font-mono text-[#64748B]">
+                          <div>{ev.note ?? '—'}</div>
+                          {ev.after && Object.keys(ev.after).length > 0 && (
+                            <details className="mt-1">
+                              <summary className="cursor-pointer font-sans text-[11px] font-medium text-[#2563EB] hover:text-[#1D4ED8]">
+                                After state ({Object.keys(ev.after).length})
+                              </summary>
+                              <pre className="mt-1 max-w-md overflow-x-auto rounded border border-[#E2E8F0] bg-[#F8FAFC] p-1.5 text-[11px] text-[#172033]">
+                                {JSON.stringify(ev.after, null, 2)}
+                              </pre>
+                            </details>
+                          )}
+                        </Td>
                       </tr>
                     ))}
                   </tbody>
@@ -526,7 +552,7 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
             </div>
           </dialog>
 
-          <main id="main" tabIndex={-1} className="mx-auto w-full max-w-6xl min-w-0 flex-1 px-4 py-6 focus:outline-none md:px-8 md:py-8">
+          <main id="main" tabIndex={-1} className="mx-auto w-full max-w-7xl min-w-0 flex-1 px-3 py-4 focus:outline-none md:px-5 md:py-5">
             {controlError && (
               <div
                 role="alert"

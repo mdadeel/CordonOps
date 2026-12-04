@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
@@ -42,6 +42,7 @@ class AgentBudget:
     max_tool_calls: int = 10
     max_tokens: int = 2400
     max_identical_calls: int = 2
+    max_wall_clock_seconds: int = 300
 
 
 @dataclass
@@ -78,9 +79,11 @@ class BoundedAgentLoop:
         tools: Mapping[str, Callable[[dict[str, Any]], dict[str, Any]]],
         *,
         budget: AgentBudget | None = None,
+        allowed_tools: Iterable[str] | None = None,
     ) -> None:
         self._tools = dict(tools)
         self._budget = budget or AgentBudget()
+        self._allowed_tools = ALLOWED_TOOLS if allowed_tools is None else ALLOWED_TOOLS.intersection(allowed_tools)
 
     def run(
         self,
@@ -96,8 +99,17 @@ class BoundedAgentLoop:
         seen_calls: dict[str, int] = {}
         total_tokens = 0
         tool_calls = 0
+        started = time.monotonic()
 
         for idx, (phase, tool, args, rationale) in enumerate(plan_calls, start=1):
+            if time.monotonic() - started >= self._budget.max_wall_clock_seconds:
+                return AgentRunResult(
+                    autonomy_level=effective_level,
+                    stopped_reason="WALL_CLOCK_BUDGET_EXCEEDED",
+                    escalated=True,
+                    trajectory=[asdict(s) for s in trajectory],
+                    total_tokens=total_tokens,
+                )
             if idx > self._budget.max_steps or tool_calls >= self._budget.max_tool_calls:
                 return AgentRunResult(
                     autonomy_level=effective_level,
@@ -118,7 +130,7 @@ class BoundedAgentLoop:
                     total_tokens=total_tokens,
                 )
 
-            if tool not in ALLOWED_TOOLS or tool not in self._tools:
+            if tool not in self._allowed_tools or tool not in self._tools:
                 trajectory.append(
                     TrajectoryStep(
                         step=idx,
@@ -173,15 +185,6 @@ class BoundedAgentLoop:
             total_tokens += step_tokens
             tool_calls += 1
 
-            if total_tokens > self._budget.max_tokens:
-                return AgentRunResult(
-                    autonomy_level=effective_level,
-                    stopped_reason="TOKEN_BUDGET_EXCEEDED",
-                    escalated=True,
-                    trajectory=[asdict(s) for s in trajectory],
-                    total_tokens=total_tokens,
-                )
-
             trajectory.append(
                 TrajectoryStep(
                     step=idx,
@@ -196,6 +199,22 @@ class BoundedAgentLoop:
                     tokens=step_tokens,
                 )
             )
+            if total_tokens > self._budget.max_tokens:
+                return AgentRunResult(
+                    autonomy_level=effective_level,
+                    stopped_reason="TOKEN_BUDGET_EXCEEDED",
+                    escalated=True,
+                    trajectory=[asdict(s) for s in trajectory],
+                    total_tokens=total_tokens,
+                )
+            if time.monotonic() - started >= self._budget.max_wall_clock_seconds:
+                return AgentRunResult(
+                    autonomy_level=effective_level,
+                    stopped_reason="WALL_CLOCK_BUDGET_EXCEEDED",
+                    escalated=True,
+                    trajectory=[asdict(s) for s in trajectory],
+                    total_tokens=total_tokens,
+                )
 
         return AgentRunResult(
             autonomy_level=effective_level,

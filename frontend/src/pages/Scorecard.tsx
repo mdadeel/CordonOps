@@ -51,7 +51,7 @@ export function Scorecard() {
   })
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       <PageHeader
         title="Acceptance & Telemetry Scorecard"
         subtitle={
@@ -69,7 +69,7 @@ export function Scorecard() {
         }
       />
 
-      <Panel title="R14 Calibration Metrics" description="Attribution precision, abstention discipline, and evidence-path validity across loaded incidents.">
+      <Panel title="R14 Calibration Metrics" description="Attribution completeness (not accuracy), abstention discipline, and evidence presence across loaded incidents. Fixtures have no ground-truth labels.">
         {calPending && <LoadingState>Loading calibration metrics…</LoadingState>}
         {calError && (
           <ErrorState
@@ -83,16 +83,16 @@ export function Scorecard() {
             <MetricCard label="Evaluated incidents" value={fmtInt(calibration.total_incidents)} tone="blue" />
             <div className="space-y-1.5">
               <MetricCard
-                label="Attribution precision"
-                value={fmtPct(calibration.attribution_precision, 1)}
-                tone={calibration.attribution_precision >= 0.85 ? 'green' : calibration.attribution_precision >= 0.6 ? 'amber' : 'red'}
+                label="Attribution completeness"
+                value={fmtPct(calibration.attribution_completeness, 1)}
+                tone={calibration.attribution_completeness >= 0.85 ? 'green' : calibration.attribution_completeness >= 0.6 ? 'amber' : 'red'}
               />
               <MeterBar
-                value={calibration.attribution_precision * 100}
+                value={calibration.attribution_completeness * 100}
                 max={100}
-                tone={calibration.attribution_precision >= 0.85 ? 'green' : calibration.attribution_precision >= 0.6 ? 'amber' : 'red'}
+                tone={calibration.attribution_completeness >= 0.85 ? 'green' : calibration.attribution_completeness >= 0.6 ? 'amber' : 'red'}
                 thresholdPct={85}
-                label="Attribution precision"
+                label="Attribution completeness"
                 heightClass="h-1.5"
               />
             </div>
@@ -112,7 +112,7 @@ export function Scorecard() {
             </div>
             <div className="space-y-1.5">
               <MetricCard
-                label="Evidence validity"
+                label="Evidence presence"
                 value={fmtPct(calibration.evidence_path_validity, 1)}
                 tone={calibration.evidence_path_validity >= 0.95 ? 'green' : calibration.evidence_path_validity >= 0.7 ? 'amber' : 'red'}
               />
@@ -121,7 +121,7 @@ export function Scorecard() {
                 max={100}
                 tone={calibration.evidence_path_validity >= 0.95 ? 'green' : calibration.evidence_path_validity >= 0.7 ? 'amber' : 'red'}
                 thresholdPct={95}
-                label="Evidence validity"
+                label="Evidence presence"
                 heightClass="h-1.5"
               />
             </div>

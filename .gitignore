@@ -28,3 +28,6 @@ frontend/.vite/
 Thumbs.db
 .vscode/
 .idea/
+
+# Local Prometheus TSDB blocks
+/deploy/prometheus-data/

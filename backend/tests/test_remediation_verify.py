@@ -43,16 +43,36 @@ def test_simulated_remediation_idempotency() -> None:
 
 def test_two_stage_verification_passes_and_catches_regression() -> None:
     clock = _FakeClock()
-    res_ok = verify_remediation(clock=clock, check_health=lambda: True, hold_seconds=15.0)
+    res_ok = verify_remediation(
+        clock=clock,
+        check_health=lambda: True,
+        check_cause_removed=lambda: True,
+        hold_seconds=15.0,
+    )
     assert res_ok.passed is True
     assert clock.slept == [15.0]
 
     calls = iter([True, False])
-    res_reg = verify_remediation(clock=clock, check_health=lambda: next(calls), hold_seconds=15.0)
+    res_reg = verify_remediation(
+        clock=clock,
+        check_health=lambda: next(calls),
+        check_cause_removed=lambda: True,
+        hold_seconds=15.0,
+    )
     assert res_reg.passed is False
     assert res_reg.stage == "hold"
     assert res_reg.immediate_ok is True
     assert res_reg.hold_ok is False
+
+
+def test_two_stage_verification_fails_closed_without_cause_observer() -> None:
+    clock = _FakeClock()
+    result = verify_remediation(clock=clock, check_health=lambda: True)
+
+    assert result.passed is False
+    assert result.stage == "cause"
+    assert result.cause_removed is False
+    assert clock.slept == []
 
 
 def test_two_stage_verification_never_passes_while_cause_remains() -> None:

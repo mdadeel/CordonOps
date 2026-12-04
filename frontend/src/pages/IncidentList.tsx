@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { loadScenario, setReasoningAdapter } from '../api/client'
 import { useIncidents, useSample, useScenarios } from '../api/queries'
 import {
@@ -19,7 +19,8 @@ import {
 } from '../components/ui'
 import { fmtBurn, fmtInt, fmtLocal, fmtPct, fmtUtc } from '../lib/format'
 import { modeLabel } from '../lib/labels'
-import { navigate } from '../lib/route'
+import { useActiveRole } from '../lib/role'
+import { navigate, useHashSearch } from '../lib/route'
 import type { Incident, ScenarioInfo } from '../types'
 
 function causeCell(incident: Incident) {
@@ -101,13 +102,20 @@ function ScenarioGroup({
 
 export function IncidentList() {
   const qc = useQueryClient()
+  const { role } = useActiveRole()
+  const hashSearch = useHashSearch()
+  const scenarioParam = useMemo(
+    () => new URLSearchParams(hashSearch).get('scenario')?.trim() || null,
+    [hashSearch],
+  )
+  const autoLoadedRef = useRef<string | null>(null)
   const { data, isPending, isError, error, refetch } = useIncidents()
   const { data: sample } = useSample()
   const { data: scenarios } = useScenarios()
   const [filter, setFilter] = useState<'all' | 'action' | 'resolved'>('all')
 
   const replay = useMutation({
-    mutationFn: (scenarioId: string) => loadScenario(scenarioId),
+    mutationFn: (scenarioId: string) => loadScenario(scenarioId, role),
     onSuccess: (inc) => {
       qc.setQueryData(['incident', inc.id], inc)
       qc.setQueryData<Incident[]>(['incidents'], (prev) => {
@@ -127,8 +135,8 @@ export function IncidentList() {
 
   const testGuardrails = useMutation({
     mutationFn: async () => {
-      await setReasoningAdapter('fault')
-      return loadScenario('A')
+      await setReasoningAdapter('fault', role)
+      return loadScenario('A', role)
     },
     onSuccess: (inc) => {
       qc.setQueryData(['incident', inc.id], inc)
@@ -147,6 +155,14 @@ export function IncidentList() {
       navigate(`/incidents/${encodeURIComponent(inc.id)}`)
     },
   })
+
+  const replayMutate = replay.mutate
+  useEffect(() => {
+    if (!scenarioParam || role === 'viewer') return
+    if (autoLoadedRef.current === scenarioParam) return
+    autoLoadedRef.current = scenarioParam
+    replayMutate(scenarioParam)
+  }, [scenarioParam, role, replayMutate])
 
   const loadedScenarios = useMemo(
     () => new Set((data ?? []).map((inc) => inc.scenario)),
@@ -185,7 +201,7 @@ export function IncidentList() {
   const burnScale = Math.max(14.4, peakBurn)
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       <PageHeader
         title="Incidents"
         subtitle={
@@ -367,7 +383,14 @@ export function IncidentList() {
             </thead>
             <tbody className="divide-y divide-[#E2E8F0]/70">
               {filtered.map((incident) => (
-                <tr key={incident.id} className="hover:bg-[#F8FAFC]">
+                <tr
+                  key={incident.id}
+                  onClick={(e) => {
+                    if ((e.target as HTMLElement).closest('a, button')) return
+                    navigate(`/incidents/${encodeURIComponent(incident.id)}`)
+                  }}
+                  className="cursor-pointer hover:bg-[#F8FAFC]"
+                >
                   <Td>
                     <a href={`#/incidents/${encodeURIComponent(incident.id)}`} className="font-medium text-[#2563EB] underline-offset-2 hover:underline">
                       <span className="font-mono text-[0.8125rem]">{incident.id}</span>

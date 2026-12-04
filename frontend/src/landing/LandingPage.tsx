@@ -113,7 +113,7 @@ const PIPELINE_STAGES: {
   {
     num: '08',
     title: 'Learn',
-    desc: 'Score attribution precision and abstentions, draft a post-incident timeline, and feed past corrections into future incidents.',
+    desc: 'Track attribution completeness and abstentions (without claiming ground-truth accuracy), draft a post-incident timeline, and reuse operator corrections.',
     reqs: ['R14'],
   },
 ]
@@ -423,7 +423,7 @@ export function LandingPage() {
 
       {/* TOP NAVIGATION */}
       <header className="sticky top-0 z-30 border-b border-[#E2E8F0] bg-white/95 backdrop-blur-sm">
-        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-4 px-4 md:px-8">
+        <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-4 px-4 md:px-6">
           <a
             href="#top"
             className="flex items-center gap-2.5 text-sm font-semibold tracking-tight text-[#172033]"
@@ -511,8 +511,8 @@ export function LandingPage() {
 
       <main id="main">
         {/* 1. HERO */}
-        <section id="top" className="landing-section bg-[#F5F7FA] py-12 md:py-16" aria-labelledby="hero-title">
-          <div className="mx-auto max-w-6xl px-4 md:px-8">
+        <section id="top" className="landing-section bg-[#F5F7FA] py-8 md:py-10" aria-labelledby="hero-title">
+          <div className="mx-auto max-w-7xl px-4 md:px-6">
             <div className="max-w-3xl">
               <div className="inline-flex items-center gap-2 rounded-full border border-[#E2E8F0] bg-white px-3 py-1 text-xs font-medium text-[#64748B]">
                 <span className="h-1.5 w-1.5 rounded-full bg-[#2563EB]" aria-hidden="true" />
@@ -701,8 +701,8 @@ export function LandingPage() {
         </section>
 
         {/* 2. THE PROBLEM */}
-        <section id="problem" className="landing-section border-t border-[#E2E8F0] bg-white py-14 md:py-16" aria-labelledby="problem-title">
-          <div className="mx-auto max-w-6xl px-4 md:px-8">
+        <section id="problem" className="landing-section border-t border-[#E2E8F0] bg-white py-10 md:py-12" aria-labelledby="problem-title">
+          <div className="mx-auto max-w-7xl px-4 md:px-6">
             <div className="max-w-2xl">
               <SectionEyebrow>01 — The problem</SectionEyebrow>
               <h2 id="problem-title" className="mt-2 text-2xl font-semibold tracking-tight text-[#172033] md:text-3xl">
@@ -784,8 +784,8 @@ export function LandingPage() {
         </section>
 
         {/* 3. THE PIPELINE */}
-        <section id="chain" className="landing-section border-t border-[#E2E8F0] bg-[#F5F7FA] py-14 md:py-16" aria-labelledby="chain-title">
-          <div className="mx-auto max-w-6xl px-4 md:px-8">
+        <section id="chain" className="landing-section border-t border-[#E2E8F0] bg-[#F5F7FA] py-10 md:py-12" aria-labelledby="chain-title">
+          <div className="mx-auto max-w-7xl px-4 md:px-6">
             <div className="max-w-2xl">
               <SectionEyebrow>02 — The pipeline</SectionEyebrow>
               <h2 id="chain-title" className="mt-2 text-2xl font-semibold tracking-tight text-[#172033] md:text-3xl">
@@ -829,8 +829,8 @@ export function LandingPage() {
         </section>
 
         {/* 4. THREE DECISIONS */}
-        <section id="decisions" className="landing-section border-t border-[#E2E8F0] bg-white py-14 md:py-16" aria-labelledby="decisions-title">
-          <div className="mx-auto max-w-6xl px-4 md:px-8">
+        <section id="decisions" className="landing-section border-t border-[#E2E8F0] bg-white py-10 md:py-12" aria-labelledby="decisions-title">
+          <div className="mx-auto max-w-7xl px-4 md:px-6">
             <div className="max-w-2xl">
               <SectionEyebrow>03 — Three decisions</SectionEyebrow>
               <h2 id="decisions-title" className="mt-2 text-2xl font-semibold tracking-tight text-[#172033] md:text-3xl">
@@ -874,8 +874,8 @@ export function LandingPage() {
         </section>
 
         {/* 5. THE AGENT */}
-        <section id="ai" className="landing-section border-t border-[#E2E8F0] bg-[#F5F7FA] py-14 md:py-16" aria-labelledby="ai-title">
-          <div className="mx-auto max-w-6xl px-4 md:px-8">
+        <section id="ai" className="landing-section border-t border-[#E2E8F0] bg-[#F5F7FA] py-10 md:py-12" aria-labelledby="ai-title">
+          <div className="mx-auto max-w-7xl px-4 md:px-6">
             <div className="max-w-2xl">
               <SectionEyebrow>04 — The agent</SectionEyebrow>
               <h2 id="ai-title" className="mt-2 text-2xl font-semibold tracking-tight text-[#172033] md:text-3xl">
@@ -967,8 +967,8 @@ export function LandingPage() {
         </section>
 
         {/* 6. GUARDRAILS */}
-        <section id="guardrails" className="landing-section border-t border-[#E2E8F0] bg-white py-14 md:py-16" aria-labelledby="guardrails-title">
-          <div className="mx-auto max-w-6xl px-4 md:px-8">
+        <section id="guardrails" className="landing-section border-t border-[#E2E8F0] bg-white py-10 md:py-12" aria-labelledby="guardrails-title">
+          <div className="mx-auto max-w-7xl px-4 md:px-6">
             <div className="flex flex-wrap items-end justify-between gap-4">
               <div className="max-w-2xl">
                 <SectionEyebrow>05 — Guardrails</SectionEyebrow>
@@ -1035,10 +1035,10 @@ export function LandingPage() {
         <section
           id="scenarios"
           ref={scenariosRef}
-          className="landing-section border-t border-[#E2E8F0] bg-[#F5F7FA] py-14 md:py-16"
+          className="landing-section border-t border-[#E2E8F0] bg-[#F5F7FA] py-10 md:py-12"
           aria-labelledby="scenarios-title"
         >
-          <div className="mx-auto max-w-6xl px-4 md:px-8">
+          <div className="mx-auto max-w-7xl px-4 md:px-6">
             <div className="max-w-2xl">
               <SectionEyebrow>06 — Scenarios A–R</SectionEyebrow>
               <h2 id="scenarios-title" className="mt-2 text-2xl font-semibold tracking-tight text-[#172033] md:text-3xl">
@@ -1153,7 +1153,7 @@ export function LandingPage() {
                 </div>
                 <div className="mt-4 pt-2">
                   <a
-                    href="#/incidents"
+                    href={`#/incidents?scenario=${encodeURIComponent(activeScenario.id)}`}
                     className="inline-flex items-center text-xs font-semibold text-[#2563EB] hover:text-[#1D4ED8]"
                   >
                     Replay Scenario {activeScenario.id} in Operator Console →
@@ -1177,8 +1177,8 @@ export function LandingPage() {
         </section>
 
         {/* 8. ARCHITECTURE */}
-        <section id="architecture" className="landing-section border-t border-[#E2E8F0] bg-white py-14 md:py-16" aria-labelledby="arch-title">
-          <div className="mx-auto max-w-6xl px-4 md:px-8">
+        <section id="architecture" className="landing-section border-t border-[#E2E8F0] bg-white py-10 md:py-12" aria-labelledby="arch-title">
+          <div className="mx-auto max-w-7xl px-4 md:px-6">
             <div className="max-w-2xl">
               <SectionEyebrow>07 — Architecture</SectionEyebrow>
               <h2 id="arch-title" className="mt-2 text-2xl font-semibold tracking-tight text-[#172033] md:text-3xl">
@@ -1215,8 +1215,8 @@ export function LandingPage() {
         </section>
 
         {/* 9. ROLES */}
-        <section id="roles" className="landing-section border-t border-[#E2E8F0] bg-[#F5F7FA] py-14 md:py-16" aria-labelledby="roles-title">
-          <div className="mx-auto max-w-6xl px-4 md:px-8">
+        <section id="roles" className="landing-section border-t border-[#E2E8F0] bg-[#F5F7FA] py-10 md:py-12" aria-labelledby="roles-title">
+          <div className="mx-auto max-w-7xl px-4 md:px-6">
             <div className="max-w-2xl">
               <SectionEyebrow>08 — Who sees what</SectionEyebrow>
               <h2 id="roles-title" className="mt-2 text-2xl font-semibold tracking-tight text-[#172033] md:text-3xl">
@@ -1241,8 +1241,8 @@ export function LandingPage() {
         </section>
 
         {/* 10. FINAL CTA */}
-        <section id="demo" className="landing-section border-t border-[#E2E8F0] bg-white py-14 md:py-16" aria-labelledby="demo-title">
-          <div className="mx-auto max-w-6xl px-4 md:px-8">
+        <section id="demo" className="landing-section border-t border-[#E2E8F0] bg-white py-10 md:py-12" aria-labelledby="demo-title">
+          <div className="mx-auto max-w-7xl px-4 md:px-6">
             <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-6 md:p-10">
               <SectionEyebrow>Live demonstration</SectionEyebrow>
               <h2 id="demo-title" className="mt-2 text-2xl font-semibold tracking-tight text-[#172033] md:text-3xl">
@@ -1283,7 +1283,7 @@ export function LandingPage() {
 
       {/* FOOTER */}
       <footer className="border-t border-[#E2E8F0] bg-[#F5F7FA] py-10">
-        <div className="mx-auto max-w-6xl px-4 md:px-8">
+        <div className="mx-auto max-w-7xl px-4 md:px-6">
           <div className="grid grid-cols-1 gap-8 md:grid-cols-12">
             <div className="md:col-span-5">
               <a href="#top" className="inline-flex items-center gap-2 text-sm font-semibold text-[#172033]">

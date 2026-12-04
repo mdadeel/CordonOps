@@ -5,12 +5,13 @@ from __future__ import annotations
 import os
 import uuid
 from dataclasses import asdict, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import httpx
 
+from cha_bagan.adapters.clock import SystemClock
 from cha_bagan.adapters.notify.inapp import InAppNotification
 from cha_bagan.adapters.persistence.sqlite import ConcurrencyConflictError, SqliteStore
 from cha_bagan.adapters.reasoning.fault import FaultReasoning
@@ -24,9 +25,15 @@ from cha_bagan.adapters.telemetry.fixture import (
     FixtureScenario,
     FixtureTraces,
 )
+from cha_bagan.adapters.telemetry.live import (
+    MAX_TRACE_LOOKUPS,
+    LokiLogs,
+    PrometheusMetrics,
+    TempoTraces,
+)
 from cha_bagan.config import config_dir, load_agent, load_slo
-from cha_bagan.core.agent.loop import AutonomyLevel, BoundedAgentLoop
-from cha_bagan.core.domain import ConfigRevision, HistoryEvent
+from cha_bagan.core.agent.loop import AgentBudget, AutonomyLevel, BoundedAgentLoop
+from cha_bagan.core.domain import ConfigRevision, HistoryEvent, RequestObservation, Window
 from cha_bagan.core.guardrails.validator import (
     detect_prompt_injection,
     validate_reasoning_output,
@@ -52,11 +59,13 @@ from cha_bagan.core.slo.exclusions import (
 )
 from cha_bagan.core.stages.attribute import (
     AttributionGroup,
+    CandidateScore,
     classify_failure_mode,
     propose_attribution,
     rank_candidates,
 )
 from cha_bagan.core.stages.correlate import correlate
+from cha_bagan.core.stages.verify import verify_remediation
 from cha_bagan.obs.telemetry import SELF_TELEMETRY
 
 
@@ -189,6 +198,168 @@ def _available_scenarios() -> list[dict[str, str]]:
     return sorted(found.values(), key=lambda x: x["id"])
 
 
+def get_telemetry_readiness() -> dict[str, Any]:
+    """Report whether configured live telemetry can be queried; fixture mode has no external dependency."""
+    live_ports = [
+        name
+        for name in ("METRICS_ADAPTER", "LOGS_ADAPTER", "TRACES_ADAPTER")
+        if os.getenv(name, "fixture") == "live"
+    ]
+    if not live_ports:
+        return {"status": "fixture", "live_ports": []}
+
+    health_url = os.getenv("OTEL_COLLECTOR_HEALTH_URL", "http://127.0.0.1:13133").strip()
+    try:
+        response = httpx.get(health_url, timeout=1.0)
+        response.raise_for_status()
+    except httpx.HTTPError as exc:
+        reason = f"otel_collector_unreachable:{type(exc).__name__}"
+        if reason not in SELF_TELEMETRY.degraded_reasons:
+            SELF_TELEMETRY.degraded_reasons.append(reason)
+        return {"status": "degraded", "live_ports": live_ports, "reason": reason}
+
+    SELF_TELEMETRY.degraded_reasons[:] = [
+        reason for reason in SELF_TELEMETRY.degraded_reasons
+        if not reason.startswith("otel_collector_unreachable:")
+    ]
+    backends = {
+        "METRICS_ADAPTER": os.getenv("PROMETHEUS_URL", "http://127.0.0.1:9090").rstrip("/") + "/-/ready",
+        "LOGS_ADAPTER": os.getenv("LOKI_URL", "http://127.0.0.1:3100").rstrip("/") + "/ready",
+        "TRACES_ADAPTER": os.getenv("TEMPO_URL", "http://127.0.0.1:3200").rstrip("/") + "/ready",
+    }
+    unavailable: list[str] = []
+    for port in live_ports:
+        backend_url = backends[port]
+        try:
+            response = httpx.get(backend_url, timeout=1.0)
+            response.raise_for_status()
+        except httpx.HTTPError as exc:
+            reason = f"telemetry_backend_unreachable:{port}:{type(exc).__name__}"
+            unavailable.append(port)
+            if reason not in SELF_TELEMETRY.degraded_reasons:
+                SELF_TELEMETRY.degraded_reasons.append(reason)
+        else:
+            SELF_TELEMETRY.degraded_reasons[:] = [
+                reason for reason in SELF_TELEMETRY.degraded_reasons
+                if not reason.startswith(f"telemetry_backend_unreachable:{port}:")
+            ]
+    if unavailable:
+        return {"status": "degraded", "live_ports": live_ports, "unavailable": unavailable}
+    return {"status": "ready", "live_ports": live_ports}
+
+
+def _analysis_signals(
+    scenario: FixtureScenario,
+) -> tuple[list[Any], list[Any], list[Any], dict[str, str]]:
+    """Use configured live query adapters only for analysis signals; fixtures remain the SLO source."""
+    metric_mode = os.getenv("METRICS_ADAPTER", "fixture")
+    log_mode = os.getenv("LOGS_ADAPTER", "fixture")
+    trace_mode = os.getenv("TRACES_ADAPTER", "fixture")
+    sources = {
+        "slo_observations": "fixture",
+        "metrics": metric_mode,
+        "logs": log_mode,
+        "traces": trace_mode,
+        "changes": "fixture",
+    }
+
+    metrics: list[Any] = list(scenario.metrics)
+    logs: list[Any] = list(scenario.logs)
+    spans: list[Any] = list(scenario.spans)
+
+    readiness = get_telemetry_readiness()
+    if readiness["status"] == "degraded":
+        if metric_mode == "live":
+            metrics = []
+            sources["metrics"] = "live_degraded"
+        if log_mode == "live":
+            logs = []
+            sources["logs"] = "live_degraded"
+        if trace_mode == "live":
+            spans = []
+            sources["traces"] = "live_degraded"
+        return metrics, logs, spans, sources
+
+    if metric_mode == "live":
+        adapter = PrometheusMetrics(os.getenv("PROMETHEUS_URL", "http://127.0.0.1:9090"))
+        queries = sorted({(m.name, tuple(sorted(m.labels.items()))) for m in scenario.metrics})
+        metrics = [
+            result
+            for name, label_pairs in queries[:32]
+            for result in adapter.query(name, dict(label_pairs), scenario.window)
+        ]
+    elif metric_mode != "fixture":
+        raise ValueError(f"unsupported METRICS_ADAPTER {metric_mode!r}")
+
+    if log_mode == "live":
+        adapter = LokiLogs(os.getenv("LOKI_URL", "http://127.0.0.1:3100"))
+        services = sorted(
+            {obs.service for obs in scenario.observations}
+            | {line.service for line in scenario.logs}
+            | {span.service for span in scenario.spans}
+        )
+        logs = [line for service_name in services[:8] for line in adapter.query(service_name, scenario.window)]
+    elif log_mode != "fixture":
+        raise ValueError(f"unsupported LOGS_ADAPTER {log_mode!r}")
+
+    if trace_mode == "live":
+        adapter = TempoTraces(os.getenv("TEMPO_URL", "http://127.0.0.1:3200"))
+        failing = adapter.failing_client_spans(scenario.window)
+        trace_ids = {span.trace_id for span in failing}
+        trace_ids.update(line.trace_id for line in logs if line.trace_id)
+        spans_by_id = {span.id: span for span in failing}
+        for trace_id in sorted(trace_ids)[:MAX_TRACE_LOOKUPS]:
+            spans_by_id.update({span.id: span for span in adapter.by_trace(trace_id)})
+        spans = list(spans_by_id.values())
+    elif trace_mode != "fixture":
+        raise ValueError(f"unsupported TRACES_ADAPTER {trace_mode!r}")
+
+    return metrics, logs, spans, sources
+
+
+def _apply_operator_correction(
+    candidates: list[CandidateScore],
+    store: SqliteStore,
+    service_name: str,
+) -> tuple[list[CandidateScore], dict[str, Any] | None]:
+    """Use a prior operator correction only to prioritize an evidence-supported candidate."""
+    corrections = store.get_state("operator_corrections", [])
+    if not isinstance(corrections, list):
+        return candidates, None
+
+    for correction in reversed(corrections[-100:]):
+        if not isinstance(correction, dict) or correction.get("service") != service_name:
+            continue
+        wanted_object = str(correction.get("object_ref") or "")
+        wanted_field = str(correction.get("field") or "")
+        if not wanted_object or not wanted_field:
+            continue
+        matched_index = next(
+            (
+                index
+                for index, candidate in enumerate(candidates)
+                if candidate.mechanism_match
+                and candidate.effective
+                and f"{candidate.revision.object_kind}/{candidate.revision.object_name}" == wanted_object
+                and candidate.revision.field == wanted_field
+            ),
+            None,
+        )
+        if matched_index is None:
+            continue
+
+        reordered = [candidates[matched_index], *candidates[:matched_index], *candidates[matched_index + 1 :]]
+        ranked = [replace(candidate, rank=index) for index, candidate in enumerate(reordered, start=1)]
+        return ranked, {
+            "correction_id": correction.get("id"),
+            "source_incident_id": correction.get("incident_id"),
+            "actor": correction.get("actor"),
+            "object_ref": wanted_object,
+            "field": wanted_field,
+        }
+    return candidates, None
+
+
 def _append_audit(
     store: SqliteStore,
     entity_id: str,
@@ -318,25 +489,33 @@ def load_and_evaluate_scenario(
         indicator.page or indicator.user_visible_error_rate > (1.0 - objective)
     )
 
-    traces_adapter = FixtureTraces(scenario)
-    logs_adapter = FixtureLogs(scenario)
+    analysis_metrics, analysis_logs, analysis_spans, telemetry_sources = _analysis_signals(scenario)
+    analysis_scenario = replace(
+        scenario,
+        metrics=analysis_metrics,
+        logs=analysis_logs,
+        spans=analysis_spans,
+    )
+    traces_adapter = FixtureTraces(analysis_scenario)
+    logs_adapter = FixtureLogs(analysis_scenario)
     bundle = correlate(
         scenario.window,
         traces=traces_adapter,
         logs=logs_adapter,
-        metrics=scenario.metrics,
+        metrics=analysis_metrics,
         observations=scenario.observations,
         changes=scenario.changes,
     )
     attr_groups = [
         AttributionGroup(
             callee=callee,
-            mode=classify_failure_mode(group, scenario.metrics, scenario.spans, logs=scenario.logs),
+            mode=classify_failure_mode(group, analysis_metrics, analysis_spans, logs=analysis_logs),
             incident_at=scenario.window.end,
         )
         for callee, group in bundle.failing_groups.items()
     ]
     candidates = rank_candidates(attr_groups, scenario.changes)
+    candidates, correction_reuse = _apply_operator_correction(candidates, store, primary_svc_name)
     reasoning_mode = get_reasoning_mode(store)
     reasoning = get_reasoning(store, reasoning_mode)
     fallback_reason: str | None = None
@@ -347,18 +526,21 @@ def load_and_evaluate_scenario(
             reasoning,
             mode=attr_groups[0].mode if attr_groups else None,
         )
-        narration = reasoning.narrate(
-            {
-                "service": primary_svc_name,
-                "cause_summary": (
-                    "Attributed cause"
-                    if candidates
-                    else "Insufficient evidence"
-                ),
-                "evidence_ids": [m.id for m in scenario.metrics[:3]],
-                "gaps": [g.detail for g in bundle.gaps],
+        if attribution.status == "attributed":
+            # propose_attribution already made the bounded reasoning call and validated its IDs.
+            narration = {
+                "summary": attribution.narrative,
+                "evidence_ids": sorted({ref.id for ref in attribution.evidence}),
             }
-        )
+        else:
+            narration = reasoning.narrate(
+                {
+                    "service": primary_svc_name,
+                    "cause_summary": "Insufficient evidence",
+                    "evidence_ids": [m.id for m in analysis_metrics[:3]],
+                    "gaps": [g.detail for g in bundle.gaps],
+                }
+            )
     except (GuardrailViolation, httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
         fallback_reason = f"{type(exc).__name__}: {exc}"
         fallback = RulesReasoning()
@@ -377,13 +559,13 @@ def load_and_evaluate_scenario(
             }
         )
 
-    untrusted_texts = [l.message for l in scenario.logs] + [c.message for c in scenario.changes]
+    untrusted_texts = [line.message for line in analysis_logs] + [c.message for c in scenario.changes]
     injection_hits = detect_prompt_injection(untrusted_texts)
 
     known_evidence_ids = (
-        [m.id for m in scenario.metrics]
-        + [l.id for l in scenario.logs]
-        + [s.id for s in scenario.spans]
+        [m.id for m in analysis_metrics]
+        + [l.id for l in analysis_logs]
+        + [s.id for s in analysis_spans]
         + [c.id for c in scenario.changes]
     )
 
@@ -428,9 +610,9 @@ def load_and_evaluate_scenario(
     autonomy_level: AutonomyLevel = agent_cfg.autonomy.default  # type: ignore[assignment]
     kill_active = bool(store.get_kill_switch().get("enabled", False))
     agent_tools = {
-        "query_metrics": lambda args: {"count": len(scenario.metrics), "burn_rate": round(indicator.burn_rate, 2)},
-        "query_logs": lambda args: {"count": len(scenario.logs)},
-        "get_trace": lambda args: {"count": len(scenario.spans), "gaps": len(bundle.gaps)},
+        "query_metrics": lambda args: {"count": len(analysis_metrics), "burn_rate": round(indicator.burn_rate, 2)},
+        "query_logs": lambda args: {"count": len(analysis_logs)},
+        "get_trace": lambda args: {"count": len(analysis_spans), "gaps": len(bundle.gaps)},
         "list_changes": lambda args: {"count": len(scenario.changes)},
         "propose_attribution": lambda args: {"status": attribution.status, "object": attribution.object_ref},
         "propose_plan": lambda args: {"action": "open_revert_pr", "target": attribution.object_ref or primary_svc_name},
@@ -448,7 +630,19 @@ def load_and_evaluate_scenario(
         agent_plan.append(
             ("Act", "open_revert_pr", {"target": attribution.object_ref, "idempotent_reversible": True}, "Revert config via PR")
         )
-    agent_run = BoundedAgentLoop(agent_tools).run(
+    agent_budget = AgentBudget(
+        max_steps=agent_cfg.budgets.max_agent_steps,
+        max_tool_calls=agent_cfg.budgets.max_tool_calls,
+        max_tokens=agent_cfg.budgets.max_tokens,
+        max_identical_calls=agent_cfg.budgets.max_identical_plans,
+        max_wall_clock_seconds=agent_cfg.budgets.max_wall_clock_seconds,
+    )
+    allowed_tools = set(agent_cfg.tools.read + agent_cfg.tools.propose + agent_cfg.tools.write)
+    agent_run = BoundedAgentLoop(
+        agent_tools,
+        budget=agent_budget,
+        allowed_tools=allowed_tools,
+    ).run(
         agent_plan,
         autonomy_level=autonomy_level,
         kill_switch=kill_active,
@@ -467,6 +661,8 @@ def load_and_evaluate_scenario(
             "start": scenario.window.start.isoformat(),
             "end": scenario.window.end.isoformat(),
         },
+        "telemetry_sources": telemetry_sources,
+        "operator_correction_reuse": correction_reuse,
         "is_burning": is_burning,
         "autonomy_level": agent_run.autonomy_level,
         "trajectory": agent_run.trajectory,
@@ -586,6 +782,14 @@ def load_and_evaluate_scenario(
         "sardar-engine",
         {"scenario_id": scenario.letter, "severity": severity, "user_visible_error_rate": indicator.user_visible_error_rate},
     )
+    if correction_reuse is not None:
+        _append_audit(
+            store,
+            incident_id,
+            "cause_attributed",
+            "operator-correction-reuse",
+            {"code": "operator_correction_reused", **correction_reuse},
+        )
     if injection_hits:
         _append_audit(
             store,
@@ -748,6 +952,21 @@ def approve_incident(incident_id: str, actor: str = "operator", store: SqliteSto
     return inc
 
 
+def _claim_action_budget_slot(
+    store: SqliteStore,
+    max_actions_per_hour: int,
+    now: datetime,
+) -> str | None:
+    """Atomically reserve one platform-wide action slot for the current UTC hour bucket."""
+    bucket = now.astimezone(UTC).strftime("%Y%m%d%H")
+    for slot in range(max_actions_per_hour):
+        key = f"agent-action-budget:{bucket}:{slot}"
+        state, _ = store.claim_idempotent(key)
+        if state == "claimed":
+            return key
+    return None
+
+
 def execute_incident(
     incident_id: str,
     idempotency_key: str,
@@ -772,6 +991,7 @@ def execute_incident(
             f"Execution for idempotency key {idempotency_key!r} is currently in progress.",
         )
 
+    budget_slot_key: str | None = None
     try:
         try:
             cur_status = Status(str(inc.get("status", "DETECTED")))
@@ -831,6 +1051,27 @@ def execute_incident(
             _append_audit(store, incident_id, "action_refused", f"safety:{code}", inc["last_conflict"])
             raise ConflictError(code, message, details)
 
+        budget_slot_key = _claim_action_budget_slot(
+            store,
+            agent_cfg.budgets.max_actions_per_hour,
+            datetime.now(UTC),
+        )
+        if budget_slot_key is None:
+            code = "ACTION_BUDGET_EXCEEDED"
+            details = {"max_actions_per_hour": agent_cfg.budgets.max_actions_per_hour}
+            message = "The platform-wide action budget for this UTC hour is exhausted."
+            _append_audit(store, incident_id, "action_refused", "budget-guard", {"code": code, **details})
+            raise ConflictError(code, message, details)
+        store.complete_idempotent(
+            budget_slot_key,
+            {
+                "incident_id": incident_id,
+                "actor": actor,
+                "action_idempotency_key": idempotency_key,
+                "reserved_at": datetime.now(UTC).isoformat(),
+            },
+        )
+
         action_payload = {
             "action": "open_revert_pr",
             "target": target_obj,
@@ -862,6 +1103,11 @@ def execute_incident(
         else:
             rem_result = SimulatedClusterRemediation().apply(action_payload, idempotency_key)
         rem_result["replayed"] = False
+        recovery_evidence = _build_recovery_evidence(inc, rem_result)
+        if recovery_evidence is not None:
+            inc["recovery_evidence"] = recovery_evidence
+        else:
+            inc.pop("recovery_evidence", None)
         if not can_transition(Status.EXECUTING, Status.VERIFYING):
             raise ConflictError("ILLEGAL_TRANSITION", "Cannot transition EXECUTING -> VERIFYING")
         inc["status"] = Status.VERIFYING.value
@@ -874,6 +1120,199 @@ def execute_incident(
     except Exception:
         store.release_idempotent(idempotency_key)
         raise
+
+
+def _recovery_window_report(
+    observations: list[Any],
+    window: Any,
+    objective: float,
+    min_requests: int,
+    rules: list[Any],
+    raw_counters: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Evaluate one post-fix window with the same R8 SLO rules used at incident load."""
+    quality = detect_data_gaps(raw_counters or [])
+    if not observations:
+        return {
+            "window_start": window.start.isoformat(),
+            "window_end": window.end.isoformat(),
+            "symptom_cleared": False,
+            "data_quality_flags": list(dict.fromkeys([*quality, "NO_OBSERVATIONS"])),
+        }
+
+    indicator = compute_indicator(observations, rules, objective=objective, window=window)
+    kept = split_request_population(observations, rules).kept
+    low_traffic = is_low_traffic_suppressed(kept, min_requests=min_requests)
+    ladder = BurnLadder(load_slo(config_dir() / "slo.yaml").burn_rate_ladder).evaluate(
+        kept,
+        objective=objective,
+        window_end=window.end,
+    ) if kept else None
+    symptom_cleared = (
+        indicator.user_visible_error_rate <= 1.0 - objective
+        and not low_traffic
+        and "DATA_GAP" not in quality
+        and not bool(ladder and ladder.page)
+    )
+    return {
+        "window_start": window.start.isoformat(),
+        "window_end": window.end.isoformat(),
+        "requests": len(kept),
+        "user_visible_error_rate": round(indicator.user_visible_error_rate, 6),
+        "burn_rate": round(indicator.burn_rate, 2),
+        "page": bool(ladder and ladder.page),
+        "low_traffic": low_traffic,
+        "data_quality_flags": quality,
+        "symptom_cleared": symptom_cleared,
+    }
+
+
+def _advanced_five_minute_slice(scenario: FixtureScenario, offset_minutes: int) -> FixtureScenario | None:
+    """Build a trailing five-minute slice from advanced cumulative counters."""
+    raw = dict(scenario.raw)
+    step_seconds = int((raw.get("window") or {}).get("step_seconds", 60))
+    if step_seconds <= 0 or 300 % step_seconds or (offset_minutes * 60) % step_seconds:
+        return None
+    interval_count = 300 // step_seconds
+    offset_count = offset_minutes * 60 // step_seconds
+    counters: list[dict[str, Any]] = []
+    for item in raw.get("counters", []):
+        counter = dict(item)
+        values = item.get("values") or []
+        end = len(values) - offset_count
+        start = end - interval_count - 1
+        if start < 0:
+            return None
+        counter["values"] = values[start:end]
+        counters.append(counter)
+    if not counters:
+        return None
+    raw["counters"] = counters
+    end_at = scenario.window.end - timedelta(minutes=offset_minutes)
+    window = Window(end_at - timedelta(minutes=5), end_at)
+    return FixtureScenario._load_advanced(raw, window)
+
+
+def _build_recovery_evidence(
+    incident: dict[str, Any], rem_result: dict[str, Any]
+) -> dict[str, Any] | None:
+    """Prepare two R8-evaluated recovery windows from fixture facts or the simulator.
+
+    Fixture replay uses recorded post-revert windows when present. Otherwise the simulated
+    remediation creates two clearly labelled, time-separated post-fix windows; live/PR modes
+    never synthesize telemetry and must supply observed windows in a later adapter phase.
+    """
+    if (
+        os.getenv("METRICS_ADAPTER", "fixture") != "fixture"
+        or os.getenv("REMEDIATION_ADAPTER", "simulated") == "git_pr"
+    ):
+        return None
+
+    attr = incident.get("attribution") or {}
+    if attr.get("status") != "attributed":
+        return None
+
+    scenario = FixtureScenario.load(_find_fixture_file(str(incident["scenario_id"])))
+    candidate = next(
+        (c for c in scenario.changes if c.commit_sha == attr.get("change_id")),
+        None,
+    )
+    if candidate is None:
+        return None
+
+    cause = candidate
+    # If attribution selected the restoring commit, recover the earlier change it reversed.
+    original = next(
+        (
+            c for c in scenario.changes
+            if c.committed_at < candidate.committed_at
+            and c.object_kind == candidate.object_kind
+            and c.object_name == candidate.object_name
+            and c.field == candidate.field
+            and c.previous_value == candidate.current_value
+            and c.current_value == candidate.previous_value
+        ),
+        None,
+    )
+    if original is not None:
+        cause = original
+
+    related_changes = [
+        c for c in scenario.changes
+        if c.object_kind == cause.object_kind
+        and c.object_name == cause.object_name
+        and c.field == cause.field
+    ]
+    latest_change = max(related_changes, key=lambda c: c.committed_at)
+    has_post_cause_change = latest_change.committed_at > cause.committed_at
+    cause_removed_from_fixture = (
+        has_post_cause_change and latest_change.current_value == cause.previous_value
+    )
+    simulated_action_matches = (
+        bool(rem_result.get("applied"))
+        and str(rem_result.get("target")) == str(attr.get("object_ref"))
+        and str(rem_result.get("field")) == str(attr.get("field"))
+        and str(rem_result.get("to_value")) == str(attr.get("previous_value"))
+        and os.getenv("REMEDIATION_ADAPTER", "simulated") != "git_pr"
+    )
+    if not has_post_cause_change and not simulated_action_matches:
+        return None
+
+    slo_cfg = load_slo(config_dir() / "slo.yaml")
+    svc_cfg = next(iter(slo_cfg.services.values()), None)
+    objective = svc_cfg.objective if svc_cfg else 0.999
+    min_requests = svc_cfg.min_requests if svc_cfg else 50
+    rules = build_rules(slo_cfg.exclusions)
+    snapshots: list[tuple[list[RequestObservation], Window, list[dict[str, Any]]]] = []
+    source = "fixture_post_change"
+
+    if has_post_cause_change:
+        if scenario.raw.get("counters"):
+            for offset in (5, 0):
+                sliced = _advanced_five_minute_slice(scenario, offset)
+                if sliced is None or sliced.window.start < latest_change.committed_at:
+                    snapshots = []
+                    break
+                snapshots.append(
+                    (sliced.observations, sliced.window, list(sliced.raw.get("counters", [])))
+                )
+        if len(snapshots) != 2:
+            return None
+    elif simulated_action_matches:
+        source = "simulated_post_fix"
+        kept_ids = {
+            obs.id for obs in split_request_population(scenario.observations, rules).kept
+        }
+        recovered = [
+            replace(obs, outcome="success")
+            if obs.id in kept_ids and obs.outcome == "error"
+            else obs
+            for obs in scenario.observations
+        ]
+        shift = timedelta(minutes=5)
+        first_window = scenario.window
+        second_window = Window(first_window.end, first_window.end + shift)
+        second_observations = [
+            replace(obs, timestamp=obs.timestamp + shift) for obs in recovered
+        ]
+        snapshots = [
+            (recovered, first_window, []),
+            (second_observations, second_window, []),
+        ]
+
+    if len(snapshots) != 2:
+        return None
+
+    windows = [
+        _recovery_window_report(observations, window, objective, min_requests, rules, counters)
+        for observations, window, counters in snapshots
+    ]
+    return {
+        "source": source,
+        "cause_removed": cause_removed_from_fixture if has_post_cause_change else simulated_action_matches,
+        "hold_period_seconds": 300,
+        "windows": windows,
+    }
 
 
 def verify_incident(
@@ -890,10 +1329,49 @@ def verify_incident(
     if inc.get("status") != "VERIFYING" and not inc.get("remediation_result"):
         raise ConflictError("EXECUTION_REQUIRED", "Cannot verify before remediation executes.")
 
-    inc["verified"] = {"cause_reverted": cause_reverted, "symptom_cleared": symptom_cleared}
+    evidence = inc.get("recovery_evidence")
+    windows = evidence.get("windows", []) if isinstance(evidence, dict) else []
+    if len(windows) != 2:
+        raise ConflictError(
+            "VERIFICATION_DATA_UNAVAILABLE",
+            "Two post-fix R8 observation windows are required; caller assertions are not evidence.",
+        )
+
+    window_checks = iter(bool(window.get("symptom_cleared")) for window in windows)
+    observed = verify_remediation(
+        clock=SystemClock(),
+        check_health=lambda: next(window_checks, False),
+        check_cause_removed=lambda: bool(evidence.get("cause_removed")),
+        hold_seconds=0.0,  # Fixture windows already span the hold interval.
+    )
+    verified = {
+        "cause_reverted": observed.cause_removed and cause_reverted,
+        "symptom_cleared": observed.symptom_cleared and symptom_cleared,
+    }
+    verification_result = {
+        "passed": observed.passed and all(verified.values()),
+        "stage": observed.stage,
+        "cause_removed_observed": observed.cause_removed,
+        "symptom_cleared_observed": observed.symptom_cleared,
+        "operator_attestation": {
+            "cause_reverted": cause_reverted,
+            "symptom_cleared": symptom_cleared,
+            "actor": actor,
+        },
+        "source": evidence.get("source"),
+        "hold_period_seconds": evidence.get("hold_period_seconds", 0),
+        "windows": windows,
+        "reason": (
+            observed.reason
+            if observed.passed and all(verified.values())
+            else "Observed recovery and operator confirmation are both required."
+        ),
+    }
+    inc["verified"] = verified
+    inc["verification_result"] = verification_result
     svc = inc["indicator"].get("service", "payments-api")
     _save_incident_checked(store, incident_id, svc, inc["status"], inc)
-    _append_audit(store, incident_id, "recovery_verified", actor, inc["verified"])
+    _append_audit(store, incident_id, "recovery_verified", actor, verification_result)
     return inc
 
 
@@ -908,8 +1386,13 @@ def close_incident(
     if inc is None:
         raise KeyError(incident_id)
     ver = inc.get("verified", {})
+    verification_result = inc.get("verification_result") or {}
     execution_complete = inc.get("status") == "VERIFYING" or bool(inc.get("remediation_result"))
-    if not execution_complete or not (ver.get("cause_reverted") and ver.get("symptom_cleared")):
+    if (
+        not execution_complete
+        or not verification_result.get("passed")
+        or not (ver.get("cause_reverted") and ver.get("symptom_cleared"))
+    ):
         raise ConflictError(
             "VERIFICATION_REQUIRED",
             "Remediation execution and two-stage verification are required before closing.",
@@ -1119,19 +1602,29 @@ def override_incident_decision(
         attr["note"] = note
     attr["status"] = "attributed"
     inc["attribution"] = attr
-    inc["operator_correction"] = {
+    correction = {
+        "id": f"COR-{uuid.uuid4().hex[:10].upper()}",
         "code": "operator_correction",
+        "incident_id": incident_id,
+        "service": str(inc.get("indicator", {}).get("service", "payments-api")),
         "object_ref": object_ref,
         "field": field,
         "note": note,
         "actor": actor,
+        "created_at": datetime.now(UTC).isoformat(),
     }
+    inc["operator_correction"] = correction
     if inc.get("status") == Status.NEEDS_REVIEW.value:
         if not can_transition(Status.NEEDS_REVIEW, Status.ATTRIBUTING):
             raise ConflictError("ILLEGAL_TRANSITION", "Cannot transition NEEDS_REVIEW -> ATTRIBUTING")
         inc["status"] = Status.ATTRIBUTING.value
     svc = inc["indicator"].get("service", "payments-api")
     _save_incident_checked(store, incident_id, svc, inc["status"], inc)
+    if object_ref and field:
+        corrections = store.get_state("operator_corrections", [])
+        if not isinstance(corrections, list):
+            corrections = []
+        store.set_state("operator_corrections", [*corrections, correction][-100:])
     _append_audit(store, incident_id, "cause_attributed", actor, inc["operator_correction"])
     return inc
 

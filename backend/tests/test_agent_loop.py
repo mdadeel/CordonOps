@@ -44,6 +44,43 @@ def test_l2_holds_write_while_l3_executes() -> None:
     assert "open_revert_pr" in calls
 
 
+def test_configured_tool_allowlist_blocks_unconfigured_tools() -> None:
+    calls, tools = _mock_tools()
+    loop = BoundedAgentLoop(tools, allowed_tools={"query_metrics"})
+
+    result = loop.run(
+        [("Observe", "query_logs", {"service": "payments-api"}, "Read logs")],
+        autonomy_level="L0",
+    )
+
+    assert result.stopped_reason == "OUT_OF_POLICY_TOOL"
+    assert result.trajectory[0]["guardrail_decision"] == "BLOCKED:tool_allowlist"
+    assert calls == []
+
+
+def test_wall_clock_budget_stops_and_preserves_completed_tool_trajectory(monkeypatch) -> None:
+    from cha_bagan.core.agent import loop as loop_module
+
+    now = [0.0]
+    monkeypatch.setattr(loop_module.time, "monotonic", lambda: now[0])
+
+    def slow_query(_args: dict) -> dict:
+        now[0] = 2.0
+        return {"ok": True, "tokens": 5}
+
+    result = BoundedAgentLoop(
+        {"query_metrics": slow_query},
+        budget=AgentBudget(max_wall_clock_seconds=1),
+    ).run(
+        [("Observe", "query_metrics", {"service": "payments-api"}, "Read metrics")],
+        autonomy_level="L0",
+    )
+
+    assert result.stopped_reason == "WALL_CLOCK_BUDGET_EXCEEDED"
+    assert result.escalated is True
+    assert result.trajectory[0]["result"]["ok"] is True
+
+
 def test_kill_switch_forces_l0_and_loop_budget_stops() -> None:
     _calls, tools = _mock_tools()
     loop = BoundedAgentLoop(tools, budget=AgentBudget(max_identical_calls=2))

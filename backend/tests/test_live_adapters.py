@@ -37,8 +37,90 @@ def test_live_adapters_query_and_degraded_mode() -> None:
     respx.get("http://127.0.0.1:3200/api/search").mock(
         return_value=httpx.Response(200, json={"traces": [{"traceID": "t-1", "rootServiceName": "payments-api"}]})
     )
+    respx.get("http://127.0.0.1:3200/api/traces/t-1").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "batches": [
+                    {
+                        "resource": {"service.name": "payments-api"},
+                        "scopeSpans": [
+                            {
+                                "spans": [
+                                    {
+                                        "traceId": "t-1",
+                                        "spanId": "span-1",
+                                        "kind": 3,
+                                        "status": {"code": 2},
+                                    }
+                                ]
+                            }
+                        ],
+                    }
+                ]
+            },
+        ),
+    )
     tempo = TempoTraces()
     assert len(tempo.failing_client_spans(win)) == 1
+
+
+@respx.mock
+def test_tempo_by_trace_normalizes_otlp_spans() -> None:
+    trace_id = "trace-1"
+    respx.get(f"http://127.0.0.1:3200/api/traces/{trace_id}").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "batches": [
+                    {
+                        "resource": {"service.name": "ledger-service"},
+                        "scopeSpans": [
+                            {
+                                "spans": [
+                                    {
+                                        "traceId": trace_id,
+                                        "spanId": "client-1",
+                                        "parentSpanId": "server-1",
+                                        "kind": 3,
+                                        "status": {"code": 2},
+                                        "attributes": [
+                                            {
+                                                "key": "http.response.status_code",
+                                                "value": {"intValue": 503},
+                                            }
+                                        ],
+                                    }
+                                ]
+                            }
+                        ],
+                    }
+                ]
+            },
+        )
+    )
+
+    spans = TempoTraces().by_trace(trace_id)
+
+    assert len(spans) == 1
+    assert spans[0].trace_id == trace_id
+    assert spans[0].span_id == "client-1"
+    assert spans[0].parent_span_id == "server-1"
+    assert spans[0].service == "ledger-service"
+    assert spans[0].span_kind == "CLIENT"
+    assert spans[0].status_code == "ERROR"
+    assert spans[0].attributes["http.response.status_code"] == 503
+
+
+@respx.mock
+def test_tempo_by_trace_marks_unavailable_trace_store_degraded() -> None:
+    SELF_TELEMETRY.degraded_reasons.clear()
+    respx.get("http://127.0.0.1:3200/api/traces/missing").mock(
+        side_effect=httpx.ConnectError("down")
+    )
+
+    assert TempoTraces().by_trace("missing") == []
+    assert any("tempo_unreachable" in reason for reason in SELF_TELEMETRY.degraded_reasons)
 
 
 @respx.mock

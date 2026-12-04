@@ -2,6 +2,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import {
   ApiError,
+  analyzeIncidentText,
   approveIncident,
   closeIncident,
   executeIncident,
@@ -34,7 +35,7 @@ import {
 import { fmtBurn, fmtInt, fmtLocal, fmtPct, fmtUtc } from '../lib/format'
 import { EVIDENCE_KIND_LABEL, guardLabel, modeLabel } from '../lib/labels'
 import { navigate } from '../lib/route'
-import type { Attribution, Chain, Incident } from '../types'
+import type { AnalyzeResult, Attribution, Chain, Incident } from '../types'
 
 function approvalBlockReason(
   incident: Incident,
@@ -319,6 +320,9 @@ function IncidentDetailBody({ id }: { id: string }) {
   const [pirLoading, setPirLoading] = useState(false)
   const [pirCopied, setPirCopied] = useState(false)
   const [pirCopyError, setPirCopyError] = useState<string | null>(null)
+  const [closureNote, setClosureNote] = useState('')
+  const [analyzeText, setAnalyzeText] = useState('')
+  const [analyzeResult, setAnalyzeResult] = useState<AnalyzeResult | null>(null)
 
   const invalidate = () => {
     void qc.invalidateQueries({ queryKey: ['incident', id] })
@@ -376,10 +380,20 @@ function IncidentDetailBody({ id }: { id: string }) {
   })
 
   const closeMut = useMutation({
-    mutationFn: () => closeIncident(id, actor),
+    mutationFn: () => closeIncident(id, actor, closureNote.trim() || undefined),
     onSuccess: () => {
       setConflict(null)
+      setClosureNote('')
       invalidate()
+    },
+    onError: onActionError,
+  })
+
+  const analyzeMut = useMutation({
+    mutationFn: () => analyzeIncidentText(id, analyzeText, actor),
+    onSuccess: (res) => {
+      setConflict(null)
+      setAnalyzeResult(res)
     },
     onError: onActionError,
   })
@@ -486,7 +500,7 @@ function IncidentDetailBody({ id }: { id: string }) {
           : 'approve'
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       <PageHeader
         breadcrumbs={[
           { label: 'Incidents', href: '/incidents' },
@@ -519,14 +533,24 @@ function IncidentDetailBody({ id }: { id: string }) {
         }
       />
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-        <div className="space-y-6 lg:col-span-2">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+        <div className="space-y-4 lg:col-span-2">
           <Panel id="summary" title="Summary" description="What was measured and why it has this severity.">
             <p className="text-sm text-slate-800">{incident.sevReason}</p>
             <p className="mt-3 text-sm text-slate-600">
               <span className="font-medium text-slate-800">Next step: </span>
               {nextStep(incident, chain, retryAt)}
             </p>
+            {incident.telemetrySources && Object.keys(incident.telemetrySources).length > 0 && (
+              <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-3 text-xs text-slate-600">
+                <span className="font-medium text-slate-700">Telemetry sources:</span>
+                {Object.entries(incident.telemetrySources).map(([src, mode]) => (
+                  <Badge key={src} tone={mode === 'live' ? 'green' : 'neutral'}>
+                    {src}: {mode}
+                  </Badge>
+                ))}
+              </div>
+            )}
           </Panel>
 
           <Panel id="indicator" title="Indicator" description="User-visible rate after exclusions, measured at the edge.">
@@ -690,6 +714,22 @@ function IncidentDetailBody({ id }: { id: string }) {
 
           <Panel id="cause" title="Cause" description="Attributed only when mechanism, timing and evidence agree.">
             <CausePanel attribution={attribution} />
+            {incident.operatorCorrectionReuse && (
+              <div role="status" className="mt-4 rounded-md border border-violet-200 bg-violet-50/70 p-3 text-xs text-violet-950">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge tone="violet">Prior correction reused</Badge>
+                  {incident.operatorCorrectionReuse.source_incident_id && (
+                    <span className="font-mono text-slate-600">from {incident.operatorCorrectionReuse.source_incident_id}</span>
+                  )}
+                  {incident.operatorCorrectionReuse.actor && (
+                    <span className="text-slate-600">confirmed by {incident.operatorCorrectionReuse.actor}</span>
+                  )}
+                </div>
+                <p className="mt-2">
+                  An earlier operator correction prioritized this candidate only after its mechanism and evidence matched again.
+                </p>
+              </div>
+            )}
             {incident.operatorCorrection && (
               <div className="mt-4 rounded-md border border-sky-200 bg-sky-50/70 p-3 text-xs text-sky-950">
                 <div className="flex flex-wrap items-center gap-2">
@@ -793,7 +833,32 @@ function IncidentDetailBody({ id }: { id: string }) {
                           {step.guardrail_decision}
                         </Badge>
                       </Td>
-                      <Td className="text-[#475569]">{step.reasoning_summary}</Td>
+                      <Td className="text-[#475569]">
+                        <p>{step.reasoning_summary}</p>
+                        <details className="mt-1">
+                          <summary className="cursor-pointer select-none text-[11px] font-medium text-slate-500 hover:text-slate-800">
+                            Details ({step.duration_ms} ms · {step.tokens} tokens)
+                          </summary>
+                          <div className="mt-1.5 space-y-1.5 rounded border border-slate-200 bg-slate-50 p-2 font-mono text-[11px] text-slate-700">
+                            <div>
+                              <span className="font-semibold text-slate-600">input_digest: </span>
+                              <span className="break-all">{step.input_digest || '—'}</span>
+                            </div>
+                            <div>
+                              <span className="font-semibold text-slate-600">arguments:</span>
+                              <pre className="mt-0.5 max-h-28 overflow-auto whitespace-pre-wrap rounded bg-white p-1.5 ring-1 ring-slate-200">
+                                {JSON.stringify(step.arguments, null, 2)}
+                              </pre>
+                            </div>
+                            <div>
+                              <span className="font-semibold text-slate-600">result:</span>
+                              <pre className="mt-0.5 max-h-28 overflow-auto whitespace-pre-wrap rounded bg-white p-1.5 ring-1 ring-slate-200">
+                                {JSON.stringify(step.result, null, 2)}
+                              </pre>
+                            </div>
+                          </div>
+                        </details>
+                      </Td>
                     </tr>
                   ))}
                 </tbody>
@@ -839,14 +904,24 @@ function IncidentDetailBody({ id }: { id: string }) {
                         <Badge tone={c.is_emergency ? 'amber' : 'neutral'}>{c.source}</Badge>
                         {c.is_emergency && <span className="ml-1 text-[10px] font-semibold text-amber-800">EMERG</span>}
                       </Td>
-                      <Td className="whitespace-nowrap font-mono">
-                        {c.object_kind}/{c.object_name}
+                      <Td className="font-mono">
+                        <div className="whitespace-nowrap">
+                          {c.object_kind}/{c.object_name}
+                        </div>
+                        {c.path && <div className="text-[11px] text-slate-500">{c.path}</div>}
                       </Td>
                       <Td className="font-mono text-[#475569]">
                         {c.field}: {c.previous_value} → {c.current_value}
                       </Td>
                       <Td className="whitespace-nowrap text-[#64748B]">{c.author}</Td>
-                      <Td className="whitespace-nowrap font-mono text-[#64748B]">{c.commit_sha.slice(0, 7)}</Td>
+                      <Td className="font-mono text-[#64748B]">
+                        <div className="whitespace-nowrap">{c.commit_sha.slice(0, 7)}</div>
+                        {c.commit_message && (
+                          <div className="max-w-[14rem] truncate font-sans text-[11px] text-slate-500" title={c.commit_message}>
+                            {c.commit_message}
+                          </div>
+                        )}
+                      </Td>
                       <Td className="whitespace-nowrap text-[#64748B]">
                         <span title={fmtUtc(c.committed_at)}>{fmtLocal(c.committed_at)}</span>
                       </Td>
@@ -886,30 +961,65 @@ function IncidentDetailBody({ id }: { id: string }) {
           </Panel>
         </div>
 
-        <aside className="space-y-6 lg:sticky lg:top-16 lg:self-start">
-          {(incident.injectionHits?.length || incident.guardrailBlock || incident.fallbackReason) && (
-            <Panel id="guardrails" title="AI & Guardrail Defense">
-              <div className="space-y-2 text-xs">
-                {incident.injectionHits && incident.injectionHits.length > 0 && (
-                  <div className="rounded border border-red-300 bg-red-50 p-2.5 text-red-900">
-                    <p className="font-semibold">INJECTION_BLOCKED</p>
-                    <p>Caught hostile payload: {incident.injectionHits.join(', ')}</p>
-                  </div>
-                )}
-                {incident.guardrailBlock?.blocked && (
-                  <div className="rounded border border-amber-300 bg-amber-50 p-2.5 text-amber-900">
-                    <p className="font-semibold">
-                      Guardrail [{incident.guardrailBlock.guardrail_layer}] · {incident.guardrailBlock.reason_code}
-                    </p>
-                    <p>{incident.guardrailBlock.reason_text}</p>
-                  </div>
-                )}
-                {incident.fallbackReason && (
-                  <p className="text-slate-600">Fallback to deterministic rules: {incident.fallbackReason}</p>
-                )}
-              </div>
-            </Panel>
-          )}
+        <aside className="space-y-4 lg:sticky lg:top-16 lg:self-start">
+          <Panel id="guardrails" title="AI & Guardrail Defense">
+            <div className="space-y-2.5 text-xs">
+              {incident.injectionHits && incident.injectionHits.length > 0 && (
+                <div className="rounded border border-purple-300 bg-purple-50 p-2.5 text-purple-900">
+                  <p className="font-semibold">INJECTION_BLOCKED</p>
+                  <p>Caught hostile payload: {incident.injectionHits.join(', ')}</p>
+                </div>
+              )}
+              {incident.guardrailBlock?.blocked && (
+                <div className="rounded border border-amber-300 bg-amber-50 p-2.5 text-amber-900">
+                  <p className="font-semibold">
+                    Guardrail [{incident.guardrailBlock.guardrail_layer}] · {incident.guardrailBlock.reason_code}
+                  </p>
+                  <p>{incident.guardrailBlock.reason_text}</p>
+                </div>
+              )}
+              {incident.fallbackReason && (
+                <p className="text-slate-600">Fallback to deterministic rules: {incident.fallbackReason}</p>
+              )}
+              <details className="rounded border border-slate-200 bg-slate-50/70 p-2.5">
+                <summary className="cursor-pointer select-none font-medium text-slate-700">
+                  Prompt-injection analyzer
+                </summary>
+                <div className="mt-2 space-y-2">
+                  <textarea
+                    rows={2}
+                    placeholder="Paste text to test prompt-injection sanitizer…"
+                    value={analyzeText}
+                    onChange={(e) => setAnalyzeText(e.target.value)}
+                    className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900"
+                  />
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={analyzeMut.isPending || !analyzeText.trim()}
+                    onClick={() => analyzeMut.mutate()}
+                  >
+                    {analyzeMut.isPending ? 'Analyzing…' : 'Analyze text'}
+                  </Button>
+                  {analyzeResult && (
+                    <div className="space-y-1.5 border-t border-slate-200 pt-2">
+                      <div className="flex items-center gap-2">
+                        <Badge tone={analyzeResult.injection_attempt_blocked ? 'red' : 'green'}>
+                          {analyzeResult.injection_attempt_blocked ? 'Injection blocked' : 'Clean'}
+                        </Badge>
+                        <span className="font-mono text-[11px] text-slate-500">
+                          injection_attempt_blocked: {String(analyzeResult.injection_attempt_blocked)}
+                        </span>
+                      </div>
+                      <pre className="max-h-28 overflow-auto whitespace-pre-wrap rounded bg-white p-2 font-mono text-[11px] text-slate-800 ring-1 ring-slate-200">
+                        {analyzeResult.sanitized_text}
+                      </pre>
+                    </div>
+                  )}
+                </div>
+              </details>
+            </div>
+          </Panel>
 
           <Panel id="action" title="Remediation & Verification" description="Human-approved execution, idempotency, and two-stage verify.">
             <div className="space-y-3">
@@ -966,10 +1076,19 @@ function IncidentDetailBody({ id }: { id: string }) {
                   {replayNote}
                 </div>
               )}
-              {approval && (
+              {(approval || incident.approvalBinding) && (
                 <dl>
-                  <Field label="Action">{approval.action}</Field>
-                  <Field label="Target">{approval.target}</Field>
+                  {(incident.approvalBinding?.action ?? approval?.action) && (
+                    <Field label="Action">{incident.approvalBinding?.action ?? approval?.action}</Field>
+                  )}
+                  {(incident.approvalBinding?.target ?? approval?.target) && (
+                    <Field label="Target">{incident.approvalBinding?.target ?? approval?.target}</Field>
+                  )}
+                  {incident.approvalBinding?.actor && (
+                    <Field label="Approved by">
+                      <Mono>{incident.approvalBinding.actor}</Mono>
+                    </Field>
+                  )}
                 </dl>
               )}
               <div className="space-y-1">
@@ -1057,6 +1176,68 @@ function IncidentDetailBody({ id }: { id: string }) {
                 </label>
                 {isVerified && !isResolved && (
                   <p className="font-medium text-emerald-800">Verified: cause reverted &amp; symptom cleared.</p>
+                )}
+                {incident.verificationResult && (
+                  <div className="rounded border border-slate-200 bg-slate-50/70 p-2.5 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge tone={incident.verificationResult.passed ? 'green' : 'red'}>
+                        {incident.verificationResult.passed ? 'Verification passed' : 'Verification failed'}
+                      </Badge>
+                      {incident.verificationResult.windows_checked !== undefined && (
+                        <span className="font-mono text-[11px] text-slate-600">
+                          {incident.verificationResult.windows_checked} windows checked
+                        </span>
+                      )}
+                    </div>
+                    {incident.verificationResult.reason && (
+                      <p className="text-[11px] text-slate-700">{incident.verificationResult.reason}</p>
+                    )}
+                  </div>
+                )}
+                {incident.recoveryEvidence?.windows && incident.recoveryEvidence.windows.length > 0 && (
+                  <div className="rounded border border-slate-200 bg-slate-50/70 p-2.5 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium text-slate-700">Recovery evidence (R8 windows)</span>
+                      {incident.recoveryEvidence.mode && (
+                        <Badge tone="neutral">{incident.recoveryEvidence.mode}</Badge>
+                      )}
+                    </div>
+                    <div className="space-y-1">
+                      {incident.recoveryEvidence.windows.map((win, idx) => (
+                        <div
+                          key={idx}
+                          className="rounded bg-white px-2 py-1.5 font-mono text-[11px] text-slate-700 ring-1 ring-slate-200"
+                        >
+                          <span className="font-semibold text-slate-900">
+                            {typeof win.window === 'string'
+                              ? win.window
+                              : typeof win.label === 'string'
+                                ? win.label
+                                : `Window ${idx + 1}`}
+                          </span>
+                          <span className="ml-2 text-slate-600">
+                            {Object.entries(win)
+                              .filter(([k]) => k !== 'window' && k !== 'label')
+                              .map(([k, v]) => `${k}=${String(v)}`)
+                              .join(' · ')}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {!isResolved && (
+                  <label className="block text-xs text-slate-600">
+                    <span>Closure note (optional)</span>
+                    <input
+                      type="text"
+                      placeholder="e.g. Verified recovery across 2 R8 windows"
+                      value={closureNote}
+                      disabled={!canClose || closeMut.isPending}
+                      onChange={(e) => setClosureNote(e.target.value)}
+                      className="mt-1 w-full rounded border border-slate-300 px-2 py-1 text-xs text-slate-900 disabled:bg-slate-50"
+                    />
+                  </label>
                 )}
                 <div className="flex flex-wrap gap-2 pt-1">
                   <Button

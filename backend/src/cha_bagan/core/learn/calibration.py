@@ -7,18 +7,22 @@ from typing import Any
 
 
 def compute_calibration(incidents: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """Compute attribution precision, abstention rate, and evidence-path validity."""
+    """Compute attribution completeness, abstention rate, and evidence-path presence.
+
+    The fixture set has no hidden ground truth, so correctness/precision cannot be measured here.
+    """
     total = len(incidents)
     if total == 0:
         return {
             "total_incidents": 0,
-            "attribution_precision": 1.0,
+            "attribution_completeness": 1.0,
+            "attribution_precision": 1.0,  # Deprecated compatibility alias; not ground-truth precision.
             "abstention_rate": 0.0,
             "evidence_path_validity": 1.0,
         }
 
     attributed = 0
-    correct_attributed = 0
+    complete_attributed = 0
     abstained = 0
     valid_evidence = 0
 
@@ -30,14 +34,16 @@ def compute_calibration(incidents: Sequence[Mapping[str, Any]]) -> dict[str, Any
         elif status == "attributed":
             attributed += 1
             if attr.get("object_ref") and attr.get("field"):
-                correct_attributed += 1
+                complete_attributed += 1
         ev = attr.get("evidence") or []
         if ev or status == "declined":
             valid_evidence += 1
 
+    completeness = round(complete_attributed / attributed, 4) if attributed else 1.0
     return {
         "total_incidents": total,
-        "attribution_precision": round(correct_attributed / attributed, 4) if attributed else 1.0,
+        "attribution_completeness": completeness,
+        "attribution_precision": completeness,  # Deprecated compatibility alias; not ground-truth precision.
         "abstention_rate": round(abstained / total, 4),
         "evidence_path_validity": round(valid_evidence / total, 4),
     }

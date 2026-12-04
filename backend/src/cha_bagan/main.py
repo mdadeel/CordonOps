@@ -9,17 +9,18 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 
 from cha_bagan.adapters.clock import SystemClock
 from cha_bagan.adapters.notify.inapp import InAppNotification
-from cha_bagan.adapters.remediation.simulated import SimulatedClusterRemediation
 from cha_bagan.api import service
 from cha_bagan.api.chanin_extras import router as chanin_router
+from cha_bagan.api.routes import _require_operator
 from cha_bagan.api.routes import router as api_router
 from cha_bagan.core.domain import HistoryEvent
-from cha_bagan.core.lifecycle.state import Status, can_transition
-from cha_bagan.core.stages.verify import verify_remediation
+from cha_bagan.core.lifecycle.state import Status
+from cha_bagan.obs.telemetry import SELF_TELEMETRY
 from cha_bagan.worker.loop import build_reasoning_adapter, process_one_job
 
 app = FastAPI(
@@ -47,7 +48,6 @@ _FIXTURES_DIR = Path(__file__).resolve().parents[3] / "fixtures" / "corrected"
 
 store = service.get_store()
 clock = SystemClock()
-remediation = SimulatedClusterRemediation()
 notifier = InAppNotification()
 
 
@@ -61,7 +61,6 @@ class ApproveRequest(BaseModel):
     actor: str = "operator"
     idempotency_key: str | None = None
     safety_override_guard: str | None = None
-    hold_seconds: float = 0.0
 
 
 class CloseRequest(BaseModel):
@@ -80,6 +79,12 @@ def get_adapter_config() -> dict[str, str]:
         "remediation": os.getenv("REMEDIATION_ADAPTER", "simulated-cluster"),
         "notification": os.getenv("NOTIFICATION_ADAPTER", "inapp"),
     }
+
+
+@app.get("/metrics", response_class=PlainTextResponse)
+def prometheus_metrics() -> PlainTextResponse:
+    """Expose bounded platform metrics for the optional local OTel Collector scrape."""
+    return PlainTextResponse(SELF_TELEMETRY.prometheus_text(), media_type="text/plain; version=0.0.4; charset=utf-8")
 
 
 @app.get("/health")
@@ -103,7 +108,14 @@ def ready() -> dict[str, object]:
         db = store.ping()
     except Exception as exc:
         raise HTTPException(status_code=503, detail=f"Database not ready: {exc}") from exc
-    return {"status": "ready", "db": db, "adapters": get_adapter_config()}
+    telemetry = service.get_telemetry_readiness()
+    return {
+        "status": "ready",
+        "db": db,
+        "adapters": get_adapter_config(),
+        "telemetry": telemetry,
+        "analysis_available": telemetry["status"] != "degraded",
+    }
 
 
 @app.get("/kill-switch")
@@ -113,6 +125,7 @@ def get_kill_switch() -> dict[str, object]:
 
 @app.post("/kill-switch")
 def set_kill_switch(body: KillSwitchRequest) -> dict[str, object]:
+    _require_operator(body.updated_by)
     return store.set_kill_switch(body.enabled, reason=body.reason, updated_by=body.updated_by)
 
 
@@ -192,6 +205,7 @@ def investigate_incident(incident_id: str) -> dict[str, object]:
 
 @app.post("/incidents/{incident_id}/approve")
 def approve_and_execute(incident_id: str, body: ApproveRequest) -> dict[str, object]:
+    _require_operator(body.actor)
     ks = store.get_kill_switch()
     if ks["enabled"]:
         raise HTTPException(status_code=409, detail=f"Kill switch enabled: {ks['reason']}")
@@ -244,68 +258,35 @@ def approve_and_execute(incident_id: str, body: ApproveRequest) -> dict[str, obj
             "verification": None,
         }
 
-    idem_key = body.idempotency_key or f"remediate-{incident_id}"
-    action = {
-        "action": "open_revert_pr",
-        "target": f"service/{inc['service']}",
-        "field": "replicas",
-        "to_value": 2,
-    }
-    rem_result = remediation.apply(action, idem_key)
-    ver_result = verify_remediation(
-        clock=clock,
-        check_health=lambda: (
-            bool(rem_result.get("applied"))
-            and not bool(store.get_kill_switch().get("enabled"))
-            and not bool(payload.get("symptom_persists"))
-        ),
-        check_cause_removed=lambda: (
-            remediation.cluster_state.get(action["target"], {}).get(action["field"]) == action["to_value"]
-        ),
-        hold_seconds=body.hold_seconds,
+    raise HTTPException(
+        status_code=409,
+        detail={
+            "code": "INSUFFICIENT_EVIDENCE",
+            "message": "Legacy incidents lack evidence-bound attribution; use the /api approval and execution workflow.",
+        },
     )
-
-    new_status = Status.VERIFYING.value if ver_result.passed else Status.ESCALATED.value
-    payload["remediation"] = rem_result
-    payload["verification"] = {
-        "passed": ver_result.passed,
-        "stage": ver_result.stage,
-        "cause_removed": ver_result.cause_removed,
-        "symptom_cleared": ver_result.symptom_cleared,
-        "reason": ver_result.reason,
-    }
-    store.save_incident(incident_id, str(inc["scenario_id"]), str(inc["service"]), new_status, payload)
-    notifier.notify("inapp", {"incident_id": incident_id, "status": new_status})
-    return {
-        "incident_id": incident_id,
-        "status": new_status,
-        "remediation": rem_result,
-        "verification": payload["verification"],
-    }
 
 
 @app.post("/incidents/{incident_id}/close")
 def close_incident(incident_id: str, body: CloseRequest) -> dict[str, object]:
-    inc = store.get_incident(incident_id)
-    if inc is None:
-        raise HTTPException(status_code=404, detail="Incident not found")
+    _require_operator(body.actor)
     if not body.actor.strip() or not body.note.strip():
         raise HTTPException(status_code=409, detail="Closure requires non-empty actor and note")
-    if inc["status"] == Status.RESOLVED.value:
-        raise HTTPException(status_code=409, detail="Incident is already RESOLVED")
     try:
-        cur_status = Status(str(inc["status"]))
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=f"Invalid incident status {inc['status']!r}") from exc
-    if not can_transition(cur_status, Status.RESOLVED):
-        raise HTTPException(status_code=409, detail=f"Cannot close incident from status {cur_status.value}")
-    payload = dict(inc["payload"])  # type: ignore[arg-type]
-    ver = payload.get("verification") if isinstance(payload.get("verification"), dict) else {}
-    if not (ver.get("passed") and ver.get("cause_removed") and ver.get("symptom_cleared")):
-        raise HTTPException(status_code=409, detail="Two-stage verification must pass before closing")
-
-    store.save_incident(incident_id, str(inc["scenario_id"]), str(inc["service"]), Status.RESOLVED.value, payload)
-    return {"incident_id": incident_id, "status": Status.RESOLVED.value}
+        inc = service.close_incident(
+            incident_id,
+            actor=body.actor,
+            note=body.note,
+            store=store,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Incident not found") from exc
+    except service.ConflictError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": exc.code, "message": exc.message, "details": exc.details},
+        ) from exc
+    return {"incident_id": incident_id, "status": inc["status"]}
 
 
 app.include_router(api_router, prefix="/api")

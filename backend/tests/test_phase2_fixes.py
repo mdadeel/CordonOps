@@ -204,11 +204,11 @@ def test_chanin_extras_config_dir_and_operator_rbac(tmp_path: Path, monkeypatch)
     assert client.post("/api/incidents/INC-1/analyze", json={"text": "hi", "actor": "viewer"}).status_code == 403
     assert client.post(
         "/api/incidents/INC-1/actions",
-        json={"idempotency_key": "k", "actor": "viewer", "approved": True},
+        json={"idempotency_key": "k", "actor": "viewer"},
     ).status_code == 403
     assert client.post(
         "/api/incidents/INC-1/closure",
-        json={"actor": "viewer", "note": "n", "verification_passed": True},
+        json={"actor": "viewer", "note": "n"},
     ).status_code == 403
 
 

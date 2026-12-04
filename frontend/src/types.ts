@@ -178,7 +178,36 @@ export interface Incident {
   trajectory?: TrajectoryStep[]
   remediationResult?: Record<string, unknown> | null
   operatorCorrection?: { object_ref?: string; field?: string; note?: string; actor?: string } | null
+  operatorCorrectionReuse?: {
+    correction_id?: string
+    source_incident_id?: string
+    actor?: string
+    object_ref?: string
+    field?: string
+  } | null
   changes?: ChangeRecord[]
+  telemetrySources?: Record<string, string>
+  approvalBinding?: { action?: string; target?: string; actor?: string } | null
+  recoveryEvidence?: {
+    mode?: string
+    source?: string
+    cause_removed?: boolean
+    hold_period_seconds?: number
+    windows?: Array<Record<string, unknown>>
+  } | null
+  verificationResult?: {
+    passed?: boolean
+    reason?: string
+    windows_checked?: number
+    cause_reverted?: boolean
+    symptom_cleared?: boolean
+    stage?: string
+    cause_removed_observed?: boolean
+    symptom_cleared_observed?: boolean
+    source?: string | null
+    hold_period_seconds?: number
+    windows?: Array<Record<string, unknown>>
+  } | null
 }
 
 export interface Approval {
@@ -238,6 +267,8 @@ export interface ObsHealth {
 
 export interface CalibrationReport {
   total_incidents: number
+  attribution_completeness: number
+  /** @deprecated Use attribution_completeness; ground-truth precision is not available. */
   attribution_precision: number
   abstention_rate: number
   evidence_path_validity: number
@@ -269,4 +300,31 @@ export interface NotificationItem {
   channel: string
   payload: Record<string, unknown>
   timestamp: string
+}
+
+export interface ObservationsReport {
+  source: string
+  total_requests: number
+  raw_failures: number
+  user_visible_failures: number
+  raw_error_rate: number
+  user_visible_error_rate: number
+  objective: number
+  error_budget: number
+  error_budget_remaining: number
+  burn_rate: number
+  page: boolean
+  low_traffic_guarded: boolean
+  exclusions: {
+    canary: number
+    ratelimit_429: number
+    retry_amplification: number
+  }
+  merchants: MerchantSli[]
+}
+
+export interface AnalyzeResult {
+  incident_id: string
+  injection_attempt_blocked: boolean
+  sanitized_text: string
 }

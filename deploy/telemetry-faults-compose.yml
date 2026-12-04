@@ -1,0 +1,15 @@
+# Optional R7 split-tail-sampler fault: run as a Compose override with the base telemetry stack.
+services:
+  otel-collector-b:
+    image: otel/opentelemetry-collector-contrib:0.111.0
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ./otel-collector.yaml:/etc/otelcol/config.yaml:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:14317:4317"
+      - "127.0.0.1:14318:4318"
+    depends_on:
+      - loki
+      - tempo

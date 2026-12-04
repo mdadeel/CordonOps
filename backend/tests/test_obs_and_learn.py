@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from cha_bagan.api import service
 from cha_bagan.main import app
+from cha_bagan.obs.telemetry import SELF_TELEMETRY
 
 
 def test_obs_health_calibration_and_pir(tmp_path: Path) -> None:
@@ -26,6 +27,8 @@ def test_obs_health_calibration_and_pir(tmp_path: Path) -> None:
     r_cal = client.get("/api/calibration")
     assert r_cal.status_code == 200
     assert r_cal.json()["total_incidents"] >= 1
+    assert r_cal.json()["attribution_completeness"] == 1.0
+    assert r_cal.json()["attribution_precision"] == r_cal.json()["attribution_completeness"]
     assert r_cal.json()["evidence_path_validity"] == 1.0
 
     r_pir = client.get(f"/api/incidents/{inc_id}/pir")
@@ -43,3 +46,14 @@ def test_dead_mans_switch_reports_stale_heartbeat() -> None:
     assert telemetry.snapshot()["dead_mans_switch"]["status"] == "stale"
     telemetry.record_span("test", "stage")
     assert telemetry.snapshot()["dead_mans_switch"]["status"] == "alive"
+
+
+def test_metrics_endpoint_exposes_prometheus_scrape_text() -> None:
+    telemetry = SELF_TELEMETRY
+    telemetry.record_span("metrics-endpoint-test", "stage", status="OK")
+    response = TestClient(app).get("/metrics")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/plain")
+    assert "cha_bagan_dead_mans_switch_up" in response.text
+    assert "cha_bagan_spans_by_kind_status" in response.text

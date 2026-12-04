@@ -48,7 +48,7 @@ export function Approvals() {
   })
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       <PageHeader
         title="Approvals"
         subtitle="Actions held for operator approval or refused by the safety chain."

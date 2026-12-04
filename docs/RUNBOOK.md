@@ -59,6 +59,37 @@ Set `REASONING_ADAPTER` in `.env` (or environment) and restart the API:
 - `REASONING_ADAPTER=llm` (local Ollama)
 - `REASONING_ADAPTER=fault` (replays `fixtures/agentic/llm-faults.json` to trigger guardrails)
 
+### Optional R7/R9 Local Telemetry
+
+1. Backfill the 72-hour metric fixture before starting Prometheus:
+```powershell
+New-Item -ItemType Directory -Force deploy/prometheus-data
+python tools/counters_to_openmetrics.py I > scenario-I.om
+docker run --rm --user root -v "${PWD}:/w" --entrypoint promtool prom/prometheus:v2.54.1 `
+  tsdb create-blocks-from openmetrics /w/scenario-I.om /w/deploy/prometheus-data
+```
+2. Set `METRICS_ADAPTER=live`, `LOGS_ADAPTER=live`, and `TRACES_ADAPTER=live` before starting the API on port `8001`.
+3. From the repository root, run `docker compose -f deploy/telemetry-compose.yml up -d`, then `python tools/replay_otlp.py I` (keep fixture timestamps).
+4. Load Scenario I and inspect its `telemetry_sources`; R8's request SLI remains fixture-backed while live ports supply correlation evidence.
+
+Optional R7 fault drills (run one at a time):
+```powershell
+docker compose -f deploy/telemetry-compose.yml -f deploy/telemetry-faults-compose.yml up -d
+python tools/replay_otlp.py I --split
+.\tools\collector-outage.ps1 90
+```
+The split-tail-sampler drill needs the override stack; the outage script stops/restarts the local Collector. **These runtime drills are not verified in this environment** (Docker is unavailable); do not claim them as passed until rehearsed on the demo machine.
+
+### R17 Shared-Store Smoke Test
+
+Start two API processes on ports `8001` and `8002`, the worker in its own terminal, and Nginx on `8000` as described above. From the repository root:
+
+```powershell
+.\backend\.venv\Scripts\python.exe .\tools\smoke_multi_instance.py
+```
+
+The script loads a scenario on instance A, approves on B, executes and replays the same key across both, verifies and closes. It does not terminate a process; manually stop one API instance during a separate run and confirm Nginx continues serving through the other. This failover step has not been executed in this environment.
+
 ### Run Tests & Architecture Check
 ```powershell
 cd d:\hackathon\ChaNin\cha-bagan-ops\backend

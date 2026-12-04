@@ -1,6 +1,7 @@
 import { SAMPLE } from '../data/sample'
 import type {
   AcceptanceReport,
+  AnalyzeResult,
   Approval,
   Attribution,
   AttributionGap,
@@ -13,6 +14,7 @@ import type {
   Indicator,
   MerchantSli,
   NotificationItem,
+  ObservationsReport,
   ObsHealth,
   ReadyStatus,
   SampleData,
@@ -45,6 +47,16 @@ export interface ExecuteResult {
   incident?: Incident
   replayed?: boolean
   [key: string]: unknown
+}
+
+export interface ObservationsParams {
+  total_requests?: number
+  raw_failures?: number
+  canary_excluded?: number
+  ratelimit_excluded?: number
+  retry_excluded?: number
+  min_requests?: number
+  service_name?: string
 }
 
 export class ApiError extends Error {
@@ -307,7 +319,27 @@ function normalizeIncident(raw: unknown): Incident {
       doc.operator_correction && typeof doc.operator_correction === 'object'
         ? (doc.operator_correction as Incident['operatorCorrection'])
         : null,
+    operatorCorrectionReuse:
+      doc.operator_correction_reuse && typeof doc.operator_correction_reuse === 'object'
+        ? (doc.operator_correction_reuse as Incident['operatorCorrectionReuse'])
+        : null,
     changes: Array.isArray(doc.changes) ? (doc.changes as ChangeRecord[]) : [],
+    telemetrySources:
+      doc.telemetry_sources && typeof doc.telemetry_sources === 'object'
+        ? (doc.telemetry_sources as Record<string, string>)
+        : undefined,
+    approvalBinding:
+      doc.approval_binding && typeof doc.approval_binding === 'object'
+        ? (doc.approval_binding as Incident['approvalBinding'])
+        : null,
+    recoveryEvidence:
+      doc.recovery_evidence && typeof doc.recovery_evidence === 'object'
+        ? (doc.recovery_evidence as Incident['recoveryEvidence'])
+        : null,
+    verificationResult:
+      doc.verification_result && typeof doc.verification_result === 'object'
+        ? (doc.verification_result as Incident['verificationResult'])
+        : null,
   }
 }
 
@@ -402,16 +434,26 @@ export async function getSample(): Promise<SampleData> {
   }
 }
 
-export async function loadScenario(scenarioId: string): Promise<Incident> {
+export async function loadScenario(scenarioId: string, actor?: string): Promise<Incident> {
+  const query = actor ? `?actor=${encodeURIComponent(actor)}` : ''
   const data = await requestJson<{ incident: unknown }>(
-    `/api/scenarios/${encodeURIComponent(scenarioId)}/load`,
-    { method: 'POST' },
+    `/api/scenarios/${encodeURIComponent(scenarioId)}/load${query}`,
+    {
+      method: 'POST',
+      headers: actor ? { 'X-Actor': actor } : undefined,
+      body: actor ? JSON.stringify({ actor }) : undefined,
+    },
   )
   return normalizeIncident(data.incident)
 }
 
-export async function resetDemo(): Promise<{ status: string }> {
-  return requestJson<{ status: string }>('/api/demo/reset', { method: 'POST' })
+export async function resetDemo(actor?: string): Promise<{ status: string }> {
+  const query = actor ? `?actor=${encodeURIComponent(actor)}` : ''
+  return requestJson<{ status: string }>(`/api/demo/reset${query}`, {
+    method: 'POST',
+    headers: actor ? { 'X-Actor': actor } : undefined,
+    body: actor ? JSON.stringify({ actor }) : undefined,
+  })
 }
 
 export async function approveIncident(
@@ -467,7 +509,20 @@ export async function verifyIncident(
 export async function closeIncident(
   incidentId: string,
   actor = 'operator',
+  note?: string,
 ): Promise<Incident> {
+  const trimmedNote = note?.trim()
+  if (trimmedNote) {
+    const data = await requestJson<{ incident: unknown }>(
+      `/api/incidents/${encodeURIComponent(incidentId)}/closure`,
+      {
+        method: 'POST',
+        headers: { 'X-Actor': actor },
+        body: JSON.stringify({ actor, note }),
+      },
+    )
+    return normalizeIncident(data.incident)
+  }
   const data = await requestJson<{ incident: unknown }>(
     `/api/incidents/${encodeURIComponent(incidentId)}/close`,
     {
@@ -498,10 +553,12 @@ export async function getReasoningAdapter(): Promise<{ mode: ReasoningMode }> {
 
 export async function setReasoningAdapter(
   mode: ReasoningMode,
+  actor?: string,
 ): Promise<{ mode: ReasoningMode }> {
   return requestJson<{ mode: ReasoningMode }>('/api/reasoning-adapter', {
     method: 'POST',
-    body: JSON.stringify({ mode }),
+    headers: actor ? { 'X-Actor': actor } : undefined,
+    body: JSON.stringify(actor ? { mode, actor } : { mode }),
   })
 }
 
@@ -577,4 +634,32 @@ export async function overrideIncident(
     { method: 'POST', body: JSON.stringify(payload) },
   )
   return normalizeIncident(data.incident)
+}
+
+export async function getObservations(
+  params: ObservationsParams = {},
+): Promise<ObservationsReport> {
+  const search = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined) {
+      search.set(key, String(value))
+    }
+  }
+  const query = search.toString()
+  return requestJson<ObservationsReport>(query ? `/api/observations?${query}` : '/api/observations')
+}
+
+export async function analyzeIncidentText(
+  incidentId: string,
+  text: string,
+  actor = 'operator',
+): Promise<AnalyzeResult> {
+  return requestJson<AnalyzeResult>(
+    `/api/incidents/${encodeURIComponent(incidentId)}/analyze`,
+    {
+      method: 'POST',
+      headers: { 'X-Actor': actor },
+      body: JSON.stringify({ text, actor }),
+    },
+  )
 }

@@ -409,7 +409,7 @@ def propose_attribution(
     unknown = sorted(set(cited) - known)
     if unknown:
         raise ValueError(f"narrative cites evidence not in the bundle: {unknown}")
-    text = str(payload.get("narrative", ""))
+    text = str(payload.get("summary") or payload.get("narrative") or "")
     return Attribution(
         object_ref=f"{rev.object_kind}/{rev.object_name}",
         field=rev.field,
