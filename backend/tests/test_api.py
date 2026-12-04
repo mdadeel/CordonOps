@@ -316,3 +316,36 @@ def test_execution_rejects_approval_for_a_different_target(client: TestClient) -
     response = client.post(f"/api/incidents/{inc_id}/execute", json={"idempotency_key": "k-target-mismatch"})
     assert response.status_code == 409
     assert response.json()["code"] == "APPROVAL_BINDING_MISMATCH"
+
+
+def test_optimistic_locking_atomic_idempotency_and_health_probes(client: TestClient) -> None:
+    assert client.get("/health").status_code == 200
+    r_ready = client.get("/ready")
+    assert r_ready.status_code == 200
+    assert r_ready.json()["db"]["ok"] is True
+
+    inc_id = client.post("/api/scenarios/A/load").json()["incident"]["id"]
+    client.post(f"/api/incidents/{inc_id}/approve", json={"actor": "sre-lead"})
+
+    # Simulate an in-flight execution holding the idempotency key
+    store = service.get_store()
+    state, _ = store.claim_idempotent("k-inflight")
+    assert state == "claimed"
+    r_inflight = client.post(f"/api/incidents/{inc_id}/execute", json={"idempotency_key": "k-inflight"})
+    assert r_inflight.status_code == 409
+    assert r_inflight.json()["code"] == "IDEMPOTENCY_IN_FLIGHT"
+    store.release_idempotent("k-inflight")
+
+    # Stale expected_version triggers ConcurrencyConflictError
+    from cha_bagan.adapters.persistence.sqlite import ConcurrencyConflictError
+
+    with pytest.raises(ConcurrencyConflictError):
+        store.save_incident(inc_id, "A", "payments-api", "AWAITING_APPROVAL", {"id": inc_id}, expected_version=999)
+
+    # Full execute -> verify -> close, then illegal transition on RESOLVED
+    assert client.post(f"/api/incidents/{inc_id}/execute", json={"idempotency_key": "k-inflight"}).status_code == 200
+    assert client.post(f"/api/incidents/{inc_id}/verify", json={}).status_code == 200
+    assert client.post(f"/api/incidents/{inc_id}/close", json={}).status_code == 200
+    r_closed_exec = client.post(f"/api/incidents/{inc_id}/execute", json={"idempotency_key": "k-after-close"})
+    assert r_closed_exec.status_code == 409
+    assert r_closed_exec.json()["code"] == "ILLEGAL_TRANSITION"

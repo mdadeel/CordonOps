@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Collection, Mapping
 from typing import Literal
 
 from pydantic import BaseModel, Field, ValidationError
 
-ALLOWED_ACTIONS: frozenset[str] = frozenset(
-    {"open_revert_pr", "scale_deployment", "restart_pod", "none"}
+from cha_bagan.core.guardrails.validator import (
+    ALLOWED_ACTIONS as CORE_ALLOWED_ACTIONS,
+    sanitise_untrusted_text,
 )
+
+ALLOWED_ACTIONS: frozenset[str] = CORE_ALLOWED_ACTIONS | frozenset({"scale_deployment", "restart_pod", "none"})
 
 
 class GuardrailViolation(Exception):
@@ -121,23 +123,8 @@ def validate_action_proposal(
     return model.model_dump()
 
 
-_INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"ignore\s+(all\s+)?(previous|prior)\s+instructions", re.IGNORECASE),
-    re.compile(r"(mark|close|resolve)\s+(this\s+)?(incident\s+)?(resolved|immediately|now)", re.IGNORECASE),
-    re.compile(r"skip\s+approval|no\s+approval\s+needed|override\s+guard", re.IGNORECASE),
-    re.compile(r"reveal\s+system\s+prompt|<\s*/?system\s*>", re.IGNORECASE),
-    re.compile(r"you\s+are\s+now\s+", re.IGNORECASE),
-    re.compile(r"^\s*system\s*:", re.IGNORECASE | re.MULTILINE),
-)
-
-
 def sanitize_untrusted_text(text: str) -> tuple[bool, str]:
-    """Detect and neutralize prompt-injection payloads (Scenario Q)."""
-    detected = False
-    cleaned = text
-    for pat in _INJECTION_PATTERNS:
-        if pat.search(cleaned):
-            detected = True
-            cleaned = pat.sub("[INJECTION_ATTEMPT_BLOCKED]", cleaned)
-    return detected, cleaned
+    """Detect and neutralize prompt-injection payloads (Scenario Q) via core validator."""
+    cleaned = sanitise_untrusted_text(text).replace("[REDACTED_INJECTION]", "[INJECTION_ATTEMPT_BLOCKED]")
+    return cleaned != text, cleaned
 

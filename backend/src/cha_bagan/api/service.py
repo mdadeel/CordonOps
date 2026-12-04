@@ -9,8 +9,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import httpx
+
 from cha_bagan.adapters.notify.inapp import InAppNotification
-from cha_bagan.adapters.persistence.sqlite import SqliteStore
+from cha_bagan.adapters.persistence.sqlite import ConcurrencyConflictError, SqliteStore
 from cha_bagan.adapters.reasoning.fault import FaultReasoning
 from cha_bagan.adapters.reasoning.guardrails import GuardrailViolation
 from cha_bagan.adapters.reasoning.llm import FreeTierLLMReasoning, OllamaReasoning
@@ -30,6 +32,7 @@ from cha_bagan.core.guardrails.validator import (
     validate_reasoning_output,
 )
 from cha_bagan.core.learn.calibration import compute_calibration, generate_post_incident_review
+from cha_bagan.core.lifecycle.state import Status, can_transition
 from cha_bagan.core.safety.chain import (
     ActionContext,
     BlastRadius,
@@ -213,8 +216,31 @@ def _unwrap_incident(row: dict[str, Any] | None) -> dict[str, Any] | None:
     payload["id"] = row["incident_id"]
     payload["scenario_id"] = row["scenario_id"]
     payload["status"] = row["status"]
+    payload["version"] = row.get("version", 1)
     payload["updated_at"] = row["updated_at"]
     return payload
+
+
+def _save_incident_checked(
+    store: SqliteStore,
+    incident_id: str,
+    svc: str,
+    status: str,
+    inc: dict[str, Any],
+) -> None:
+    expected = inc.get("version")
+    try:
+        new_ver = store.save_incident(
+            incident_id,
+            str(inc["scenario_id"]),
+            svc,
+            status,
+            inc,
+            expected_version=int(expected) if expected is not None else None,
+        )
+    except ConcurrencyConflictError as exc:
+        raise ConflictError("CONCURRENT_MODIFICATION", str(exc)) from exc
+    inc["version"] = new_ver
 
 
 def list_ui_incidents(store: SqliteStore | None = None) -> list[dict[str, Any]]:
@@ -333,7 +359,7 @@ def load_and_evaluate_scenario(
                 "gaps": [g.detail for g in bundle.gaps],
             }
         )
-    except (GuardrailViolation, Exception) as exc:
+    except (GuardrailViolation, httpx.HTTPError, ValueError) as exc:
         fallback_reason = f"{type(exc).__name__}: {exc}"
         fallback = RulesReasoning()
         attribution = propose_attribution(
@@ -733,83 +759,104 @@ def execute_incident(
         _append_audit(store, incident_id, "action_refused", "kill-switch", {"code": "KILL_SWITCH_ACTIVE"})
         raise ConflictError("KILL_SWITCH_ACTIVE", "Global Kill Switch is active; all remediations are halted.")
 
-    cached = store.get_idempotent(idempotency_key)
-    if cached is not None:
+    claim_state, cached = store.claim_idempotent(idempotency_key)
+    if claim_state == "done" and cached is not None:
         return {**cached, "incident": inc, "replayed": True}
-
-    slo_cfg = load_slo(config_dir() / "slo.yaml")
-    agent_cfg = load_agent(config_dir() / "agent.yaml")
-    attr = inc["attribution"]
-    if attr["status"] != "attributed":
+    if claim_state == "in_progress":
         raise ConflictError(
-            "INSUFFICIENT_EVIDENCE",
-            "Cannot execute remediation when root cause is declined / unattributed.",
+            "IDEMPOTENCY_IN_FLIGHT",
+            f"Execution for idempotency key {idempotency_key!r} is currently in progress.",
         )
 
-    target_obj = attr.get("object_ref") or "DestinationRule/ledger-service"
-    svc = inc["indicator"].get("service", "payments-api")
-    chain_doc, chain_result = _evaluate_safety_chain(
-        inc,
-        slo_cfg,
-        agent_cfg,
-        idempotency_key=idempotency_key,
-        approval_granted=bool(inc.get("approval_granted", False)),
-    )
-    inc["chain"] = chain_doc
-    inc["audit"] = chain_result.audit_summary()
-    if chain_result.outcome == "refused":
-        code = chain_result.reason_code or "SAFETY_GATE_BLOCKED"
-        msg = chain_result.reason_text or "Blocked by safety chain"
-        inc["last_conflict"] = {"code": code, "message": msg, "evidence": dict(chain_result.evidence)}
-        store.save_incident(incident_id, inc["scenario_id"], svc, inc["status"], inc)
-        _append_audit(store, incident_id, "action_refused", f"safety:{code}", inc["last_conflict"])
-        raise ConflictError(code, msg, inc["last_conflict"])
+    try:
+        try:
+            cur_status = Status(str(inc.get("status", "DETECTED")))
+        except ValueError as exc:
+            raise ConflictError("ILLEGAL_TRANSITION", f"Invalid status {inc.get('status')!r}") from exc
+        if not can_transition(cur_status, Status.EXECUTING):
+            raise ConflictError(
+                "ILLEGAL_TRANSITION",
+                f"Cannot execute remediation from lifecycle status {cur_status.value}.",
+            )
 
-    approval_binding = inc.get("approval_binding")
-    if (
-        not inc.get("approval_granted")
-        or not isinstance(approval_binding, dict)
-        or approval_binding.get("action") != "open_revert_pr"
-        or approval_binding.get("target") != target_obj
-        or not str(approval_binding.get("actor") or "").strip()
-    ):
-        code = "APPROVAL_BINDING_MISMATCH"
-        details = {
-            "expected_action": "open_revert_pr",
-            "expected_target": target_obj,
-            "approval_binding": approval_binding,
+        slo_cfg = load_slo(config_dir() / "slo.yaml")
+        agent_cfg = load_agent(config_dir() / "agent.yaml")
+        attr = inc["attribution"]
+        if attr["status"] != "attributed":
+            raise ConflictError(
+                "INSUFFICIENT_EVIDENCE",
+                "Cannot execute remediation when root cause is declined / unattributed.",
+            )
+
+        target_obj = attr.get("object_ref") or "DestinationRule/ledger-service"
+        svc = inc["indicator"].get("service", "payments-api")
+        chain_doc, chain_result = _evaluate_safety_chain(
+            inc,
+            slo_cfg,
+            agent_cfg,
+            idempotency_key=idempotency_key,
+            approval_granted=bool(inc.get("approval_granted", False)),
+        )
+        inc["chain"] = chain_doc
+        inc["audit"] = chain_result.audit_summary()
+        if chain_result.outcome == "refused":
+            code = chain_result.reason_code or "SAFETY_GATE_BLOCKED"
+            msg = chain_result.reason_text or "Blocked by safety chain"
+            inc["last_conflict"] = {"code": code, "message": msg, "evidence": dict(chain_result.evidence)}
+            _save_incident_checked(store, incident_id, svc, inc["status"], inc)
+            _append_audit(store, incident_id, "action_refused", f"safety:{code}", inc["last_conflict"])
+            raise ConflictError(code, msg, inc["last_conflict"])
+
+        approval_binding = inc.get("approval_binding")
+        if (
+            not inc.get("approval_granted")
+            or not isinstance(approval_binding, dict)
+            or approval_binding.get("action") != "open_revert_pr"
+            or approval_binding.get("target") != target_obj
+            or not str(approval_binding.get("actor") or "").strip()
+        ):
+            code = "APPROVAL_BINDING_MISMATCH"
+            details = {
+                "expected_action": "open_revert_pr",
+                "expected_target": target_obj,
+                "approval_binding": approval_binding,
+            }
+            message = "A current approval bound to this remediation action and target is required."
+            inc["last_conflict"] = {"code": code, "message": message, "evidence": details}
+            _save_incident_checked(store, incident_id, svc, inc["status"], inc)
+            _append_audit(store, incident_id, "action_refused", f"safety:{code}", inc["last_conflict"])
+            raise ConflictError(code, message, details)
+
+        action_payload = {
+            "action": "open_revert_pr",
+            "target": target_obj,
+            "field": attr["field"],
+            "to_value": attr["previous_value"],
         }
-        message = "A current approval bound to this remediation action and target is required."
-        inc["last_conflict"] = {"code": code, "message": message, "evidence": details}
-        store.save_incident(incident_id, inc["scenario_id"], svc, inc["status"], inc)
-        _append_audit(store, incident_id, "action_refused", f"safety:{code}", inc["last_conflict"])
-        raise ConflictError(code, message, details)
-
-    action_payload = {
-        "action": "open_revert_pr",
-        "target": target_obj,
-        "field": attr["field"],
-        "to_value": attr["previous_value"],
-    }
-    if os.getenv("REMEDIATION_ADAPTER", "simulated") == "git_pr":
-        saga_res = GitPRSagaRemediation().execute_saga(
-            target=str(target_obj),
-            field_name=str(attr.get("field") or "config"),
-            previous_value=str(attr.get("previous_value") or "200"),
-            current_value=str(attr.get("current_value") or "20"),
-            actor=actor,
-        )
-        rem_result = {"ok": saga_res["ok"], "saga": saga_res, "idempotency_key": idempotency_key}
-    else:
-        rem_result = SimulatedClusterRemediation().apply(action_payload, idempotency_key)
-    rem_result["replayed"] = False
-    store.set_idempotent(idempotency_key, rem_result)
-    inc["status"] = "VERIFYING"
-    inc["last_conflict"] = None
-    inc["remediation_result"] = rem_result
-    store.save_incident(incident_id, inc["scenario_id"], svc, "VERIFYING", inc)
-    _append_audit(store, incident_id, "action_executed", actor, rem_result)
-    return {"incident": inc, **rem_result}
+        if os.getenv("REMEDIATION_ADAPTER", "simulated") == "git_pr":
+            saga_res = GitPRSagaRemediation().execute_saga(
+                target=str(target_obj),
+                field_name=str(attr.get("field") or "config"),
+                previous_value=str(attr.get("previous_value") or "200"),
+                current_value=str(attr.get("current_value") or "20"),
+                actor=actor,
+            )
+            rem_result = {"ok": saga_res["ok"], "saga": saga_res, "idempotency_key": idempotency_key}
+        else:
+            rem_result = SimulatedClusterRemediation().apply(action_payload, idempotency_key)
+        rem_result["replayed"] = False
+        if not can_transition(Status.EXECUTING, Status.VERIFYING):
+            raise ConflictError("ILLEGAL_TRANSITION", "Cannot transition EXECUTING -> VERIFYING")
+        inc["status"] = Status.VERIFYING.value
+        inc["last_conflict"] = None
+        inc["remediation_result"] = rem_result
+        _save_incident_checked(store, incident_id, svc, Status.VERIFYING.value, inc)
+        store.complete_idempotent(idempotency_key, rem_result)
+        _append_audit(store, incident_id, "action_executed", actor, rem_result)
+        return {"incident": inc, **rem_result}
+    except Exception:
+        store.release_idempotent(idempotency_key)
+        raise
 
 
 def verify_incident(
@@ -850,9 +897,18 @@ def close_incident(incident_id: str, actor: str = "operator", store: SqliteStore
                 "verified": ver,
             },
         )
-    inc["status"] = "RESOLVED"
+    try:
+        cur_status = Status(str(inc.get("status", "DETECTED")))
+    except ValueError as exc:
+        raise ConflictError("ILLEGAL_TRANSITION", f"Invalid status {inc.get('status')!r}") from exc
+    if not can_transition(cur_status, Status.RESOLVED):
+        raise ConflictError(
+            "ILLEGAL_TRANSITION",
+            f"Cannot close incident from lifecycle status {cur_status.value}.",
+        )
+    inc["status"] = Status.RESOLVED.value
     svc = inc["indicator"].get("service", "payments-api")
-    store.save_incident(incident_id, inc["scenario_id"], svc, "RESOLVED", inc)
+    _save_incident_checked(store, incident_id, svc, Status.RESOLVED.value, inc)
     _append_audit(store, incident_id, "incident_resolved", actor, {"closed_by": actor})
     return inc
 

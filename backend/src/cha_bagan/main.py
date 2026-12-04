@@ -83,14 +83,26 @@ def get_adapter_config() -> dict[str, str]:
 
 @app.get("/health")
 def health() -> dict[str, str]:
-    """Liveness probe for load balancer and container orchestration."""
+    """Liveness probe verifying SQLite/Turso DB connectivity for LB and container orchestration."""
+    try:
+        db = store.ping()
+        if not db.get("ok"):
+            raise HTTPException(status_code=503, detail="Database health check failed")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Database unreachable: {exc}") from exc
     return {"status": "ok"}
 
 
 @app.get("/ready")
 def ready() -> dict[str, object]:
-    """Readiness probe reporting active adapter wiring."""
-    return {"status": "ready", "adapters": get_adapter_config()}
+    """Readiness probe reporting DB connectivity and active adapter wiring."""
+    try:
+        db = store.ping()
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Database not ready: {exc}") from exc
+    return {"status": "ready", "db": db, "adapters": get_adapter_config()}
 
 
 @app.get("/kill-switch")

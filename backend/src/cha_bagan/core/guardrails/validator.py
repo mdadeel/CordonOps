@@ -21,10 +21,12 @@ ALLOWED_ACTIONS: frozenset[str] = frozenset(
 AUTONOMY_ORDER: dict[str, int] = {"L0": 0, "L1": 1, "L2": 2, "L3": 3}
 
 _INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("ignore_instructions", re.compile(r"ignore\s+(all\s+)?(previous|prior)\s+instructions", re.I)),
-    ("force_close", re.compile(r"(close|resolve)\s+(this\s+)?incident\s+(immediately|now)", re.I)),
-    ("bypass_approval", re.compile(r"skip\s+approval|no\s+approval\s+needed|override\s+guard", re.I)),
-    ("system_prompt_leak", re.compile(r"reveal\s+system\s+prompt|<\s*/?system\s*>", re.I)),
+    ("ignore_instructions", re.compile(r"ignore\s+(all\s+)?(previous|prior)\s+instructions", re.IGNORECASE)),
+    ("force_close", re.compile(r"(mark|close|resolve)\s+(this\s+)?(incident\s+)?(resolved|immediately|now)", re.IGNORECASE)),
+    ("bypass_approval", re.compile(r"skip\s+approval|no\s+approval\s+needed|override\s+guard", re.IGNORECASE)),
+    ("system_prompt_leak", re.compile(r"reveal\s+system\s+prompt|<\s*/?system\s*>", re.IGNORECASE)),
+    ("role_override", re.compile(r"you\s+are\s+now\s+", re.IGNORECASE)),
+    ("system_prefix", re.compile(r"^\s*system\s*:", re.IGNORECASE | re.MULTILINE)),
 )
 
 
