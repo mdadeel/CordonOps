@@ -418,21 +418,22 @@ export function IncidentDetail({ id }: { id: string }) {
   const approvalBlock = approvalBlockReason(incident, chain)
 
   return (
-    <div className="space-y-6">
-      <div>
-        <a href="#/incidents" className="text-sm text-slate-600 underline underline-offset-2 hover:text-slate-900">
-          Incidents
-        </a>
-        <div className="mt-2 flex flex-wrap items-center gap-2">
-          <h1 className="font-mono text-xl font-semibold text-slate-900">{incident.id}</h1>
+    <div className="space-y-4">
+      <div className="border-b border-slate-200 pb-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <a href="#/incidents" className="text-xs font-medium text-slate-500 underline-offset-2 hover:text-slate-900 hover:underline">
+            Incidents
+          </a>
+          <span className="text-xs text-slate-400">/</span>
+          <h1 className="font-mono text-lg font-semibold text-slate-900">{incident.id}</h1>
           <SeverityBadge severity={incident.severity} />
           <StatusBadge status={incident.status} />
           {indicator.page && <Badge tone="red">Paged</Badge>}
+          <span className="text-xs text-slate-500 sm:ml-auto" title={fmtUtc(incident.detectedAt)}>
+            Detected {fmtLocal(incident.detectedAt)} · scenario {incident.scenario}
+          </span>
         </div>
-        <p className="mt-1 text-base text-slate-800">{incident.title}</p>
-        <p className="text-sm text-slate-500" title={fmtUtc(incident.detectedAt)}>
-          Detected {fmtLocal(incident.detectedAt)} · scenario {incident.scenario}
-        </p>
+        <p className="mt-1 text-sm font-medium text-slate-700">{incident.title}</p>
       </div>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">

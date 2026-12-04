@@ -310,39 +310,40 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
 
           {/* Sticky topbar: aligned with the content column, status left, controls right */}
           <header className="topbar sticky top-0 z-20 border-b border-slate-200 bg-white/95 backdrop-blur-xs">
-            <div className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-2.5 md:px-8">
-              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm text-slate-600">
+            <div className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-2 px-4 py-2 md:flex-nowrap md:px-8">
+              <div className="flex min-w-0 items-center gap-2 text-xs text-slate-600">
                 <span className="whitespace-nowrap">
-                  Edge objective{' '}
-                  <span className="font-mono tabular-nums">{sample ? fmtPct(sample.objective, 1) : '—'}</span> over
-                  30d
+                  SLO <span className="font-mono font-medium tabular-nums text-slate-800">{sample ? fmtPct(sample.objective, 1) : '—'}</span>{' '}
+                  <span className="hidden sm:inline">(30d)</span>
                 </span>
-                <Badge tone={isLive ? 'green' : 'amber'}>{isLive ? 'SQLite WAL · Live' : 'Offline fallback'}</Badge>
+                <span title={isLive ? 'SQLite WAL · Live' : 'Offline fallback'}>
+                  <Badge tone={isLive ? 'green' : 'amber'}>{isLive ? 'Live' : 'Offline'}</Badge>
+                </span>
                 {ready?.adapters && (
-                  <span className="hidden font-mono text-xs text-slate-500 lg:inline">
+                  <span className="hidden truncate font-mono text-[11px] text-slate-500 xl:inline">
                     {ready.adapters.metrics}/{mode}/{ready.adapters.remediation}
                   </span>
                 )}
                 {pendingApprovals > 0 && (
                   <a
                     href="#/approvals"
-                    className="text-xs font-medium text-amber-800 underline-offset-2 hover:underline"
+                    className="whitespace-nowrap font-medium text-amber-800 underline-offset-2 hover:underline"
                   >
-                    {pendingApprovals} awaiting approval
+                    {pendingApprovals} pending
                   </a>
                 )}
               </div>
 
-              <div className="ml-auto flex items-center gap-2 text-xs text-slate-600">
+              <div className="ml-auto flex shrink-0 items-center gap-1.5 text-xs text-slate-600">
                 <button
                   type="button"
                   onClick={openAudit}
-                  className="whitespace-nowrap rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  className="whitespace-nowrap rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
                 >
-                  Audit log ({(auditLogs ?? []).length})
+                  Audit ({(auditLogs ?? []).length})
                 </button>
                 <NotificationsMenu items={recentNotifs} />
-                <label className="flex items-center gap-1.5">
+                <label className="flex items-center">
                   <span className="sr-only">Active role</span>
                   <select
                     id="active-role"
@@ -350,7 +351,7 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
                     title="Role IDs: operator, sre-lead, viewer"
                     value={role}
                     onChange={(e) => setRole(e.target.value as ActiveRole)}
-                    className="max-w-[9.5rem] rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-800"
+                    className="max-w-[8.5rem] rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-800"
                   >
                     <option value="operator">SRE on call</option>
                     <option value="sre-lead">Platform engineer</option>
@@ -360,15 +361,16 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
                 <button
                   type="button"
                   aria-pressed={ksActive}
+                  title="Global kill switch"
                   onClick={() => openConfirm('kill')}
                   disabled={toggleKs.isPending}
-                  className={`whitespace-nowrap rounded px-2.5 py-1 font-mono text-xs font-medium ${
+                  className={`whitespace-nowrap rounded px-2 py-1 font-mono text-xs font-medium ${
                     ksActive
                       ? 'bg-red-600 text-white hover:bg-red-700'
                       : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
                   }`}
                 >
-                  Kill switch: {ksActive ? 'ACTIVE' : 'ARMED'}
+                  Kill: {ksActive ? 'ACTIVE' : 'ARMED'}
                 </button>
               </div>
             </div>
