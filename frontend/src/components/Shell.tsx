@@ -1,12 +1,12 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { resetDemo, setKillSwitch, setReasoningAdapter, type ReasoningMode } from '../api/client'
-import { useKillSwitch, useNotifications, useReadyStatus, useReasoningAdapter, useSample } from '../api/queries'
-import { fmtLocal, fmtPct } from '../lib/format'
+import { useAuditLogs, useKillSwitch, useNotifications, useReadyStatus, useReasoningAdapter, useSample } from '../api/queries'
+import { fmtLocal, fmtPct, fmtUtc } from '../lib/format'
 import { ActiveRoleContext, type ActiveRole } from '../lib/role'
 import { navigate } from '../lib/route'
 import type { NotificationItem } from '../types'
-import { Badge } from './ui'
+import { Badge, Td, Th } from './ui'
 
 type NavKey = 'incidents' | 'approvals' | 'budget' | 'scorecard'
 
@@ -162,11 +162,14 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
   const [confirmKind, setConfirmKind] = useState<'reset' | 'kill' | null>(null)
   const confirmDialogRef = useRef<HTMLDialogElement>(null)
   const confirmOpenerRef = useRef<HTMLElement | null>(null)
+  const auditDialogRef = useRef<HTMLDialogElement>(null)
+  const auditOpenerRef = useRef<HTMLElement | null>(null)
   const { data: sample } = useSample()
   const { data: ks } = useKillSwitch()
   const { data: reasoning } = useReasoningAdapter()
   const { data: ready } = useReadyStatus()
   const { data: notifications } = useNotifications()
+  const { data: auditLogs, isPending: auditPending } = useAuditLogs(100)
 
   const openConfirm = (kind: 'reset' | 'kill') => {
     confirmOpenerRef.current =
@@ -178,6 +181,16 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
   const closeConfirm = () => {
     confirmDialogRef.current?.close()
     setConfirmKind(null)
+  }
+
+  const openAudit = () => {
+    auditOpenerRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null
+    auditDialogRef.current?.showModal()
+  }
+
+  const closeAudit = () => {
+    auditDialogRef.current?.close()
   }
 
   const toggleKs = useMutation({
@@ -321,6 +334,13 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
               </div>
 
               <div className="ml-auto flex items-center gap-2 text-xs text-slate-600">
+                <button
+                  type="button"
+                  onClick={openAudit}
+                  className="whitespace-nowrap rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Audit log ({(auditLogs ?? []).length})
+                </button>
                 <NotificationsMenu items={recentNotifs} />
                 <label className="flex items-center gap-1.5">
                   <span className="sr-only">Active role</span>
@@ -422,6 +442,66 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
                 </div>
               </div>
             )}
+          </dialog>
+
+          <dialog
+            ref={auditDialogRef}
+            aria-labelledby="audit-dialog-title"
+            onClose={() => {
+              auditOpenerRef.current?.focus()
+            }}
+            className="m-auto w-full max-w-4xl rounded-md border border-slate-200 bg-white p-5 shadow-lg backdrop:bg-slate-900/40"
+          >
+            <div className="flex items-start justify-between gap-4 border-b border-slate-200 pb-3">
+              <div>
+                <h2 id="audit-dialog-title" className="text-base font-semibold text-slate-900">
+                  Global Audit Log
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Platform-wide immutable event ledger across incidents, approvals, and kill-switch toggles.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={closeAudit}
+                className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Close
+              </button>
+            </div>
+            <div className="mt-3 max-h-[65vh] overflow-auto">
+              {auditPending ? (
+                <p className="py-6 text-center text-xs text-slate-500">Loading audit events…</p>
+              ) : !auditLogs || auditLogs.length === 0 ? (
+                <p className="py-6 text-center text-xs text-slate-500">No audit events recorded yet.</p>
+              ) : (
+                <table className="min-w-full divide-y divide-slate-200 text-xs">
+                  <caption className="sr-only">Global platform audit log events</caption>
+                  <thead className="sticky top-0 bg-slate-50">
+                    <tr>
+                      <Th>Time</Th>
+                      <Th>Entity</Th>
+                      <Th>Event</Th>
+                      <Th>Actor</Th>
+                      <Th>Note</Th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {auditLogs.map((ev) => (
+                      <tr key={ev.id}>
+                        <Td className="whitespace-nowrap text-slate-500">
+                          <span title={fmtUtc(ev.timestamp)}>{fmtLocal(ev.timestamp)}</span>
+                        </Td>
+                        <Td className="whitespace-nowrap font-mono text-slate-800">{ev.entity_id}</Td>
+                        <Td className="whitespace-nowrap font-mono font-medium text-slate-900">{ev.event_type}</Td>
+                        <Td className="whitespace-nowrap text-slate-600">{ev.actor}</Td>
+                        <Td className="font-mono text-slate-600">{ev.note ?? '—'}</Td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
           </dialog>
 
           <main id="main" tabIndex={-1} className="mx-auto w-full max-w-6xl min-w-0 flex-1 px-4 py-6 focus:outline-none md:px-8 md:py-8">

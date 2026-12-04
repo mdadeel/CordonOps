@@ -139,6 +139,22 @@ export interface Chain {
   decisions: GuardDecision[]
 }
 
+export interface ChangeRecord {
+  id: string
+  source: string
+  path: string
+  object_kind: string
+  object_name: string
+  field: string
+  previous_value: string
+  current_value: string
+  author: string
+  commit_sha: string
+  commit_message: string
+  is_emergency: boolean
+  committed_at: string
+}
+
 export interface Incident {
   id: string
   scenario: string
@@ -162,6 +178,7 @@ export interface Incident {
   trajectory?: TrajectoryStep[]
   remediationResult?: Record<string, unknown> | null
   operatorCorrection?: { object_ref?: string; field?: string; note?: string; actor?: string } | null
+  changes?: ChangeRecord[]
 }
 
 export interface Approval {

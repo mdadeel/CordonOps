@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useMemo, useState } from 'react'
-import { loadScenario } from '../api/client'
+import { loadScenario, setReasoningAdapter } from '../api/client'
 import { useIncidents, useSample, useScenarios } from '../api/queries'
 import { Badge, EmptyState, Panel, SeverityBadge, StatusBadge, Td, Th } from '../components/ui'
 import { fmtBurn, fmtInt, fmtLocal, fmtPct, fmtUtc } from '../lib/format'
@@ -92,6 +92,27 @@ export function IncidentList() {
     },
   })
 
+  const testGuardrails = useMutation({
+    mutationFn: async () => {
+      await setReasoningAdapter('fault')
+      return loadScenario('A')
+    },
+    onSuccess: (inc) => {
+      qc.setQueryData(['incident', inc.id], inc)
+      qc.setQueryData<Incident[]>(['incidents'], (prev) => {
+        const rest = (prev ?? []).filter((item) => item.id !== inc.id)
+        return [inc, ...rest]
+      })
+      void qc.invalidateQueries({ queryKey: ['reasoning-adapter'] })
+      void qc.invalidateQueries({ queryKey: ['ready'] })
+      void qc.invalidateQueries({ queryKey: ['audit-logs'] })
+      void qc.invalidateQueries({ queryKey: ['approvals'] })
+      void qc.invalidateQueries({ queryKey: ['obs-health'] })
+      void qc.invalidateQueries({ queryKey: ['notifications'] })
+      navigate(`/incidents/${encodeURIComponent(inc.id)}`)
+    },
+  })
+
   const loadedScenarios = useMemo(
     () => new Set((data ?? []).map((inc) => inc.scenario)),
     [data],
@@ -175,16 +196,30 @@ export function IncidentList() {
               label="Part II · Agentic, Multi-Source & Adversarial (I–Q)"
               items={part2}
               loadedScenarios={loadedScenarios}
-              pending={replay.isPending}
+              pending={replay.isPending || testGuardrails.isPending}
               onLoad={(id) => replay.mutate(id)}
             />
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2">
+              <p className="text-[11px] text-slate-500">
+                Faulty-LLM guardrail test switches reasoning mode to <span className="font-mono">fault</span> and replays Scenario A.
+              </p>
+              <button
+                type="button"
+                disabled={replay.isPending || testGuardrails.isPending}
+                onClick={() => testGuardrails.mutate()}
+                className="rounded border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+              >
+                <span className="font-mono font-semibold">R</span> ·{' '}
+                {testGuardrails.isPending ? 'Testing guardrails…' : 'Test AI Guardrails (llm-faults.json)'}
+              </button>
+            </div>
           </div>
         ) : (
           <p className="text-xs text-slate-500">Backend scenario catalog unavailable (offline fallback active).</p>
         )}
-        {replay.isError && (
+        {(replay.isError || testGuardrails.isError) && (
           <p role="alert" className="mt-2 text-xs text-red-700">
-            Failed to load scenario: {(replay.error as Error).message}
+            Failed to load scenario: {((replay.error ?? testGuardrails.error) as Error).message}
           </p>
         )}
       </Panel>

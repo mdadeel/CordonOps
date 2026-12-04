@@ -6,6 +6,7 @@ import type {
   AttributionGap,
   CalibrationReport,
   Chain,
+  ChangeRecord,
   EvidenceRef,
   GuardrailBlock,
   Incident,
@@ -292,6 +293,7 @@ function normalizeIncident(raw: unknown): Incident {
       doc.operator_correction && typeof doc.operator_correction === 'object'
         ? (doc.operator_correction as Incident['operatorCorrection'])
         : null,
+    changes: Array.isArray(doc.changes) ? (doc.changes as ChangeRecord[]) : [],
   }
 }
 

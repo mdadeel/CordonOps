@@ -276,7 +276,7 @@ export function IncidentDetail({ id }: { id: string }) {
   const { data: sample } = useSample()
   const { data: auditEvents } = useAuditLogs(50)
 
-  const [idemKey] = useState(() => `exec-${id}-${Date.now()}`)
+  const [idemKey, setIdemKey] = useState(() => `exec-${id}-${Date.now()}`)
   const { role: actor } = useActiveRole()
   const [causeReverted, setCauseReverted] = useState(true)
   const [symptomCleared, setSymptomCleared] = useState(true)
@@ -611,6 +611,53 @@ export function IncidentDetail({ id }: { id: string }) {
             <EvidencePanel attribution={attribution} />
           </Panel>
 
+          <Panel
+            id="changes"
+            title="All change events"
+            description="Normalised across git, gitops, k8s_audit, and feature_flag sources."
+          >
+            {incident.changes && incident.changes.length > 0 ? (
+              <div className="-m-4 overflow-x-auto">
+                <table className="min-w-full divide-y divide-slate-200 text-xs">
+                  <caption className="sr-only">Normalised change events across all 4 sources</caption>
+                  <thead className="bg-slate-50">
+                    <tr>
+                      <Th>Source</Th>
+                      <Th>Object</Th>
+                      <Th>Change</Th>
+                      <Th>Author</Th>
+                      <Th>Commit</Th>
+                      <Th>Time</Th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {incident.changes.map((c) => (
+                      <tr key={c.id}>
+                        <Td className="whitespace-nowrap">
+                          <Badge tone={c.is_emergency ? 'amber' : 'neutral'}>{c.source}</Badge>
+                          {c.is_emergency && <span className="ml-1 text-[10px] font-semibold text-amber-800">EMERG</span>}
+                        </Td>
+                        <Td className="whitespace-nowrap font-mono">
+                          {c.object_kind}/{c.object_name}
+                        </Td>
+                        <Td className="font-mono text-slate-700">
+                          {c.field}: {c.previous_value} → {c.current_value}
+                        </Td>
+                        <Td className="whitespace-nowrap text-slate-600">{c.author}</Td>
+                        <Td className="whitespace-nowrap font-mono text-slate-600">{c.commit_sha.slice(0, 7)}</Td>
+                        <Td className="whitespace-nowrap text-slate-500">
+                          <span title={fmtUtc(c.committed_at)}>{fmtLocal(c.committed_at)}</span>
+                        </Td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <EmptyState>No change events recorded for this incident window.</EmptyState>
+            )}
+          </Panel>
+
           <Panel id="audit" title="Audit record">
             {incident.audit && (
               <p className="mb-3 break-words font-mono text-xs leading-relaxed text-slate-800">{incident.audit}</p>
@@ -713,6 +760,27 @@ export function IncidentDetail({ id }: { id: string }) {
                   <Field label="Target">{approval.target}</Field>
                 </dl>
               )}
+              <div className="space-y-1">
+                <label htmlFor="exec-idem-key" className="block text-xs font-medium text-slate-700">
+                  Idempotency key
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    id="exec-idem-key"
+                    type="text"
+                    value={idemKey}
+                    onChange={(e) => setIdemKey(e.target.value)}
+                    className="min-w-0 flex-1 rounded border border-slate-300 px-2 py-1 font-mono text-[11px] text-slate-900"
+                  />
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => setIdemKey(`exec-${id}-${Date.now()}`)}
+                  >
+                    New key
+                  </Button>
+                </div>
+              </div>
               <div className="flex flex-wrap gap-2">
                 <Button
                   disabled={
