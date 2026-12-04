@@ -1,12 +1,12 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { resetDemo, setKillSwitch, setReasoningAdapter, type ReasoningMode } from '../api/client'
-import { useAuditLogs, useKillSwitch, useNotifications, useReadyStatus, useReasoningAdapter, useSample } from '../api/queries'
+import { useAuditLogs, useApprovals, useKillSwitch, useNotifications, useReadyStatus, useReasoningAdapter, useSample } from '../api/queries'
 import { fmtLocal, fmtPct, fmtUtc } from '../lib/format'
 import { ActiveRoleContext, type ActiveRole } from '../lib/role'
 import { navigate } from '../lib/route'
 import type { NotificationItem } from '../types'
-import { Badge, Td, Th } from './ui'
+import { Badge, Button, ConfirmationDialog, Td, Th } from './ui'
 
 type NavKey = 'incidents' | 'approvals' | 'budget' | 'scorecard'
 
@@ -17,7 +17,15 @@ const NAV: { key: NavKey; label: string; path: string }[] = [
   { key: 'scorecard', label: 'Scorecard', path: '/scorecard' },
 ]
 
-function NavLink({ item, current }: { item: (typeof NAV)[number]; current: boolean }) {
+function NavLink({
+  item,
+  current,
+  badge,
+}: {
+  item: (typeof NAV)[number]
+  current: boolean
+  badge?: number
+}) {
   return (
     <a
       href={`#${item.path}`}
@@ -26,13 +34,18 @@ function NavLink({ item, current }: { item: (typeof NAV)[number]; current: boole
         event.preventDefault()
         navigate(item.path)
       }}
-      className={`flex min-h-11 items-center whitespace-nowrap rounded-md px-3 text-sm md:min-h-0 md:px-2.5 md:py-1.5 ${
+      className={`flex min-h-11 items-center gap-1.5 whitespace-nowrap rounded-md px-3 text-sm md:min-h-0 md:px-2.5 md:py-1.5 ${
         current
-          ? 'bg-slate-900 font-medium text-white md:bg-slate-100 md:font-semibold md:text-slate-900'
-          : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+          ? 'bg-[#2563EB] font-medium text-white md:bg-blue-50 md:font-semibold md:text-[#1D4ED8]'
+          : 'text-[#475569] hover:bg-[#F8FAFC] hover:text-[#172033]'
       }`}
     >
-      {item.label}
+      <span>{item.label}</span>
+      {badge !== undefined && badge > 0 && (
+        <span className="ml-1 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-amber-900 md:ml-auto">
+          {badge}
+        </span>
+      )}
     </a>
   )
 }
@@ -65,30 +78,52 @@ function NotificationsMenu({ items }: { items: NotificationItem[] }) {
     <details ref={detailsRef} className="relative">
       <summary
         aria-label={`Notifications (${items.length})`}
-        className="flex cursor-pointer list-none items-center gap-1.5 rounded border border-slate-200 bg-white px-2 py-1 text-slate-700 hover:bg-slate-50"
+        className="flex cursor-pointer list-none items-center gap-1.5 rounded border border-[#E2E8F0] bg-white px-2 py-1 text-[#172033] hover:bg-[#F8FAFC]"
       >
         Alerts
-        <span className="rounded bg-slate-900 px-1 text-[10px] font-semibold tabular-nums text-white">
+        <span className="rounded bg-[#172033] px-1 text-[10px] font-semibold tabular-nums text-white">
           {items.length}
         </span>
       </summary>
-      <div className="absolute right-0 z-30 mt-1 w-72 max-w-[calc(100vw-2rem)] rounded-md border border-slate-200 bg-white p-2 shadow-md">
-        <p className="border-b border-slate-100 pb-1 text-xs font-semibold text-slate-900">In-app notifications</p>
+      <div className="absolute right-0 z-30 mt-1 w-72 max-w-[calc(100vw-2rem)] rounded-lg border border-[#E2E8F0] bg-white p-2 shadow-md">
+        <p className="border-b border-[#E2E8F0] pb-1.5 text-xs font-semibold text-[#172033]">In-app notifications</p>
         {items.length === 0 ? (
-          <p className="py-2 text-xs text-slate-500">No notifications recorded.</p>
+          <p className="py-2 text-xs text-[#64748B]">No notifications recorded.</p>
         ) : (
-          <ul className="max-h-56 divide-y divide-slate-100 overflow-auto">
-            {items.slice(0, 8).map((n, idx) => (
-              <li key={`${n.timestamp}-${idx}`} className="py-1.5 text-[11px]">
-                <div className="flex justify-between gap-2 font-mono text-slate-700">
-                  <span className="truncate">{String(n.payload?.incident_id ?? n.channel)}</span>
-                  <span className="shrink-0 text-slate-400">{fmtLocal(n.timestamp)}</span>
-                </div>
-                <p className="text-slate-600">
-                  {String(n.payload?.severity ?? '')} · {String(n.payload?.status ?? '')}
-                </p>
-              </li>
-            ))}
+          <ul className="max-h-56 divide-y divide-[#E2E8F0]/70 overflow-auto">
+            {items.slice(0, 8).map((n, idx) => {
+              const incidentId = typeof n.payload?.incident_id === 'string' ? n.payload.incident_id : null
+              const content = (
+                <>
+                  <div className="flex justify-between gap-2 font-mono text-slate-700">
+                    <span className="truncate">{incidentId ?? n.channel}</span>
+                    <span className="shrink-0 text-slate-400">{fmtLocal(n.timestamp)}</span>
+                  </div>
+                  <p className="text-slate-600">
+                    {String(n.payload?.severity ?? '')} · {String(n.payload?.status ?? '')}
+                  </p>
+                </>
+              )
+              return (
+                <li key={`${n.timestamp}-${idx}`} className="text-[11px]">
+                  {incidentId ? (
+                    <a
+                      href={`#/incidents/${encodeURIComponent(incidentId)}`}
+                      onClick={(e) => {
+                        e.preventDefault()
+                        detailsRef.current?.removeAttribute('open')
+                        navigate(`/incidents/${encodeURIComponent(incidentId)}`)
+                      }}
+                      className="block rounded px-1 py-1.5 hover:bg-slate-50"
+                    >
+                      {content}
+                    </a>
+                  ) : (
+                    <div className="px-1 py-1.5">{content}</div>
+                  )}
+                </li>
+              )
+            })}
           </ul>
         )}
       </div>
@@ -139,19 +174,6 @@ function SidebarControls({
           {errorMsg}
         </p>
       )}
-      <p className="text-[11px] leading-snug text-slate-400">
-        Every person, service, and record in this fixture is fictional.
-      </p>
-      <a
-        href="#/"
-        onClick={(e) => {
-          e.preventDefault()
-          navigate('/')
-        }}
-        className="inline-block text-xs font-medium text-slate-600 underline-offset-2 hover:text-slate-900 hover:underline"
-      >
-        ← Back to landing
-      </a>
     </div>
   )
 }
@@ -160,11 +182,13 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
   const qc = useQueryClient()
   const [role, setRole] = useState<ActiveRole>('operator')
   const [confirmKind, setConfirmKind] = useState<'reset' | 'kill' | null>(null)
+  const [resetNotice, setResetNotice] = useState(false)
   const confirmDialogRef = useRef<HTMLDialogElement>(null)
   const confirmOpenerRef = useRef<HTMLElement | null>(null)
   const auditDialogRef = useRef<HTMLDialogElement>(null)
   const auditOpenerRef = useRef<HTMLElement | null>(null)
   const { data: sample } = useSample()
+  const { data: approvals } = useApprovals()
   const { data: ks } = useKillSwitch()
   const { data: reasoning } = useReasoningAdapter()
   const { data: ready } = useReadyStatus()
@@ -213,6 +237,8 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
     mutationFn: () => resetDemo(),
     onSuccess: () => {
       void qc.invalidateQueries()
+      setResetNotice(true)
+      navigate('/incidents')
     },
   })
 
@@ -234,8 +260,13 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
     errorMsg: controlError,
   }
 
-  const pendingApprovals = (sample?.approvals ?? []).filter((a) => !a.approvalGranted).length
+  const pendingApprovals = (approvals ?? []).filter((a) => !a.approvalGranted).length
   const recentNotifs = notifications ?? []
+  const clearControlErrors = () => {
+    toggleKs.reset()
+    switchMode.reset()
+    doReset.reset()
+  }
 
   return (
     <ActiveRoleContext.Provider value={{ role, setRole }}>
@@ -254,7 +285,7 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
         {/* Desktop sidebar: sticky full-height with non-scrolling pinned footer */}
         <aside
           aria-label="Console navigation"
-          className="sidebar hidden w-60 shrink-0 flex-col border-r border-slate-200 bg-white md:sticky md:top-0 md:flex md:h-screen md:overflow-hidden"
+          className="sidebar hidden w-60 shrink-0 flex-col border-r border-[#E2E8F0] bg-white md:sticky md:top-0 md:flex md:h-screen md:overflow-hidden"
         >
           <div className="shrink-0 px-4 py-4">
             <a
@@ -263,20 +294,24 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
                 e.preventDefault()
                 navigate('/incidents')
               }}
-              className="-mx-1 block rounded px-1 py-0.5 hover:bg-slate-50"
+              className="-mx-1 block rounded px-1 py-0.5 hover:bg-[#F8FAFC]"
             >
-              <span className="block text-sm font-semibold tracking-tight text-slate-900">Cha-Bagan Ops</span>
-              <span className="block text-xs text-slate-500">Operator console</span>
+              <span className="block text-sm font-semibold tracking-tight text-[#172033]">Cha-Bagan Ops</span>
+              <span className="block text-xs text-[#64748B]">Operator console</span>
             </a>
           </div>
           <nav aria-label="Primary" className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
-            <p className="px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+            <p className="px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-[#64748B]">
               Workspace
             </p>
             <ul className="space-y-1">
               {NAV.map((item) => (
                 <li key={item.key}>
-                  <NavLink item={item} current={item.key === active} />
+                  <NavLink
+                    item={item}
+                    current={item.key === active}
+                    badge={item.key === 'approvals' ? pendingApprovals : undefined}
+                  />
                 </li>
               ))}
             </ul>
@@ -295,7 +330,12 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
             </div>
             <nav aria-label="Primary mobile" className="-mx-1 flex gap-1 overflow-x-auto px-3 pb-2 pt-2">
               {NAV.map((item) => (
-                <NavLink key={item.key} item={item} current={item.key === active} />
+                <NavLink
+                  key={item.key}
+                  item={item}
+                  current={item.key === active}
+                  badge={item.key === 'approvals' ? pendingApprovals : undefined}
+                />
               ))}
             </nav>
             <details className="border-t border-slate-100 px-4 py-2 text-xs">
@@ -309,7 +349,7 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
           </div>
 
           {/* Sticky topbar: aligned with the content column, status left, controls right */}
-          <header className="topbar sticky top-0 z-20 border-b border-slate-200 bg-white/95 backdrop-blur-xs">
+          <header className="topbar sticky top-0 z-20 border-b border-[#E2E8F0] bg-white/95 backdrop-blur-xs">
             <div className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-2 px-4 py-2 md:flex-nowrap md:px-8">
               <div className="flex min-w-0 items-center gap-2 text-xs text-slate-600">
                 <span className="whitespace-nowrap">
@@ -320,8 +360,11 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
                   <Badge tone={isLive ? 'green' : 'amber'}>{isLive ? 'Live' : 'Offline'}</Badge>
                 </span>
                 {ready?.adapters && (
-                  <span className="hidden truncate font-mono text-[11px] text-slate-500 xl:inline">
-                    {ready.adapters.metrics}/{mode}/{ready.adapters.remediation}
+                  <span
+                    title={`Active pipeline adapters — metrics: ${ready.adapters.metrics}, reasoning: ${mode}, remediation: ${ready.adapters.remediation}`}
+                    className="hidden truncate font-mono text-[11px] text-slate-500 xl:inline"
+                  >
+                    Pipeline: {ready.adapters.metrics}/{mode}/{ready.adapters.remediation}
                   </span>
                 )}
                 {pendingApprovals > 0 && (
@@ -370,81 +413,50 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
                       : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
                   }`}
                 >
-                  Kill: {ksActive ? 'ACTIVE' : 'ARMED'}
+                  Kill switch: {ksActive ? 'ACTIVE' : 'OFF'}
                 </button>
               </div>
             </div>
           </header>
 
-          <dialog
-            ref={confirmDialogRef}
+          <ConfirmationDialog
+            dialogRef={confirmDialogRef}
+            title={
+              confirmKind === 'reset'
+                ? 'Reset demo state?'
+                : ksActive
+                  ? 'Disarm global kill switch?'
+                  : 'Activate global kill switch?'
+            }
+            description={
+              confirmKind === 'reset'
+                ? 'This clears all loaded incidents, audit logs, idempotency keys, and jobs in SQLite, and resets the kill switch to OFF.'
+                : ksActive
+                  ? 'Restores normal guardrail-gated remediation execution. You can re-arm at any time.'
+                  : 'Immediately blocks all automated and operator-approved remediations (returns 409 KILL_SWITCH_ACTIVE) until disarmed.'
+            }
+            confirmLabel={
+              confirmKind === 'reset'
+                ? 'Confirm reset'
+                : ksActive
+                  ? 'Disarm kill switch'
+                  : 'Activate kill switch'
+            }
+            confirmVariant={confirmKind === 'kill' && ksActive ? 'primary' : 'danger'}
+            onCancel={closeConfirm}
+            onConfirm={() => {
+              if (confirmKind === 'reset') {
+                doReset.mutate()
+              } else if (confirmKind === 'kill') {
+                toggleKs.mutate(!ksActive)
+              }
+              closeConfirm()
+            }}
             onClose={() => {
               setConfirmKind(null)
               confirmOpenerRef.current?.focus()
             }}
-            className="m-auto w-full max-w-md rounded-md border border-slate-200 bg-white p-5 shadow-lg backdrop:bg-slate-900/40"
-          >
-            {confirmKind === 'reset' && (
-              <div className="space-y-3">
-                <h2 className="text-base font-semibold text-slate-900">Reset demo state?</h2>
-                <p className="text-sm text-slate-600">
-                  This clears all loaded incidents, audit logs, idempotency keys, and jobs in SQLite, and resets the kill switch to ARMED.
-                </p>
-                <div className="flex justify-end gap-2 pt-2">
-                  <button
-                    type="button"
-                    onClick={closeConfirm}
-                    className="rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      doReset.mutate()
-                      closeConfirm()
-                    }}
-                    className="rounded bg-red-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-700"
-                  >
-                    Confirm reset
-                  </button>
-                </div>
-              </div>
-            )}
-            {confirmKind === 'kill' && (
-              <div className="space-y-3">
-                <h2 className="text-base font-semibold text-slate-900">
-                  {ksActive ? 'Disarm global kill switch?' : 'Activate global kill switch?'}
-                </h2>
-                <p className="text-sm text-slate-600">
-                  {ksActive
-                    ? 'Restores normal guardrail-gated remediation execution. You can re-arm at any time.'
-                    : 'Immediately blocks all automated and operator-approved remediations (returns 409 KILL_SWITCH_ACTIVE) until disarmed.'}
-                </p>
-                <div className="flex justify-end gap-2 pt-2">
-                  <button
-                    type="button"
-                    onClick={closeConfirm}
-                    className="rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      toggleKs.mutate(!ksActive)
-                      closeConfirm()
-                    }}
-                    className={`rounded px-3 py-1.5 text-xs font-medium text-white ${
-                      ksActive ? 'bg-slate-900 hover:bg-slate-700' : 'bg-red-600 hover:bg-red-700'
-                    }`}
-                  >
-                    {ksActive ? 'Disarm kill switch' : 'Activate kill switch'}
-                  </button>
-                </div>
-              </div>
-            )}
-          </dialog>
+          />
 
           <dialog
             ref={auditDialogRef}
@@ -452,34 +464,30 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
             onClose={() => {
               auditOpenerRef.current?.focus()
             }}
-            className="m-auto w-full max-w-4xl rounded-md border border-slate-200 bg-white p-5 shadow-lg backdrop:bg-slate-900/40"
+            className="m-auto w-full max-w-4xl rounded-lg border border-[#E2E8F0] bg-white p-5 shadow-lg backdrop:bg-[#172033]/40"
           >
-            <div className="flex items-start justify-between gap-4 border-b border-slate-200 pb-3">
+            <div className="flex items-start justify-between gap-4 border-b border-[#E2E8F0] pb-3">
               <div>
-                <h2 id="audit-dialog-title" className="text-base font-semibold text-slate-900">
+                <h2 id="audit-dialog-title" className="text-base font-semibold text-[#172033]">
                   Global Audit Log
                 </h2>
-                <p className="text-xs text-slate-500">
+                <p className="text-xs text-[#64748B]">
                   Platform-wide immutable event ledger across incidents, approvals, and kill-switch toggles.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={closeAudit}
-                className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
-              >
+              <Button size="sm" variant="secondary" onClick={closeAudit}>
                 Close
-              </button>
+              </Button>
             </div>
             <div className="mt-3 max-h-[65vh] overflow-auto">
               {auditPending ? (
-                <p className="py-6 text-center text-xs text-slate-500">Loading audit events…</p>
+                <p className="py-6 text-center text-xs text-[#64748B]">Loading audit events…</p>
               ) : !auditLogs || auditLogs.length === 0 ? (
-                <p className="py-6 text-center text-xs text-slate-500">No audit events recorded yet.</p>
+                <p className="py-6 text-center text-xs text-[#64748B]">No audit events recorded yet.</p>
               ) : (
-                <table className="min-w-full divide-y divide-slate-200 text-xs">
+                <table className="min-w-full divide-y divide-[#E2E8F0] text-xs">
                   <caption className="sr-only">Global platform audit log events</caption>
-                  <thead className="sticky top-0 bg-slate-50">
+                  <thead className="sticky top-0 bg-[#F8FAFC]">
                     <tr>
                       <Th>Time</Th>
                       <Th>Entity</Th>
@@ -488,16 +496,16 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
                       <Th>Note</Th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
+                  <tbody className="divide-y divide-[#E2E8F0]/60">
                     {auditLogs.map((ev) => (
                       <tr key={ev.id}>
-                        <Td className="whitespace-nowrap text-slate-500">
+                        <Td className="whitespace-nowrap text-[#64748B]">
                           <span title={fmtUtc(ev.timestamp)}>{fmtLocal(ev.timestamp)}</span>
                         </Td>
-                        <Td className="whitespace-nowrap font-mono text-slate-800">{ev.entity_id}</Td>
-                        <Td className="whitespace-nowrap font-mono font-medium text-slate-900">{ev.event_type}</Td>
-                        <Td className="whitespace-nowrap text-slate-600">{ev.actor}</Td>
-                        <Td className="font-mono text-slate-600">{ev.note ?? '—'}</Td>
+                        <Td className="whitespace-nowrap font-mono text-[#172033]">{ev.entity_id}</Td>
+                        <Td className="whitespace-nowrap font-mono font-medium text-[#172033]">{ev.event_type}</Td>
+                        <Td className="whitespace-nowrap text-[#64748B]">{ev.actor}</Td>
+                        <Td className="font-mono text-[#64748B]">{ev.note ?? '—'}</Td>
                       </tr>
                     ))}
                   </tbody>
@@ -507,6 +515,36 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
           </dialog>
 
           <main id="main" tabIndex={-1} className="mx-auto w-full max-w-6xl min-w-0 flex-1 px-4 py-6 focus:outline-none md:px-8 md:py-8">
+            {controlError && (
+              <div
+                role="alert"
+                className="mb-4 flex items-center justify-between gap-2 rounded-md border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-900"
+              >
+                <span>Control action failed: {controlError}</span>
+                <button
+                  type="button"
+                  onClick={clearControlErrors}
+                  className="rounded border border-red-300 bg-white px-2 py-0.5 font-medium text-red-900 hover:bg-red-100"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
+            {resetNotice && (
+              <div
+                role="status"
+                className="mb-4 flex items-center justify-between gap-2 rounded-md border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs text-emerald-900"
+              >
+                <span>Demo state reset. Loaded incidents, audit logs, and kill switch were restored to defaults.</span>
+                <button
+                  type="button"
+                  onClick={() => setResetNotice(false)}
+                  className="rounded border border-emerald-300 bg-white px-2 py-0.5 font-medium text-emerald-900 hover:bg-emerald-100"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
             {children}
           </main>
         </div>

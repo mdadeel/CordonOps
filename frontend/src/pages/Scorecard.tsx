@@ -1,48 +1,85 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useState } from 'react'
 import { loadScenario } from '../api/client'
 import { useAcceptance, useCalibration, useObsHealth } from '../api/queries'
-import { Badge, Button, EmptyState, Kpi, MeterBar, Panel, Td, Th } from '../components/ui'
+import {
+  Badge,
+  Button,
+  DataTable,
+  ErrorState,
+  LoadingState,
+  MeterBar,
+  MetricCard,
+  PageHeader,
+  Panel,
+  Td,
+  Th,
+} from '../components/ui'
 import { fmtBurn, fmtInt, fmtLocal, fmtPct } from '../lib/format'
 import { navigate } from '../lib/route'
 
 export function Scorecard() {
   const qc = useQueryClient()
-  const { data, isPending, isError } = useAcceptance()
-  const { data: obs } = useObsHealth()
-  const { data: calibration } = useCalibration()
+  const { data, isPending, isError, error, refetch } = useAcceptance()
+  const { data: obs, isPending: obsPending, isError: obsError, error: obsErrObj, refetch: refetchObs } = useObsHealth()
+  const {
+    data: calibration,
+    isPending: calPending,
+    isError: calError,
+    error: calErrObj,
+    refetch: refetchCal,
+  } = useCalibration()
+  const [inspectError, setInspectError] = useState<string | null>(null)
 
   const loadMut = useMutation({
     mutationFn: (sid: string) => loadScenario(sid),
     onSuccess: (inc) => {
+      setInspectError(null)
       void qc.invalidateQueries({ queryKey: ['incidents'] })
+      void qc.invalidateQueries({ queryKey: ['approvals'] })
+      void qc.invalidateQueries({ queryKey: ['audit-logs'] })
+      void qc.invalidateQueries({ queryKey: ['notifications'] })
       void qc.invalidateQueries({ queryKey: ['calibration'] })
       void qc.invalidateQueries({ queryKey: ['obs-health'] })
       navigate(`/incidents/${encodeURIComponent(inc.id)}`)
+    },
+    onError: (err) => {
+      setInspectError(err instanceof Error ? err.message : String(err))
     },
   })
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight text-slate-900">Acceptance & Telemetry Scorecard</h1>
-          <p className="text-sm text-slate-500">
+      <PageHeader
+        title="Acceptance & Telemetry Scorecard"
+        subtitle={
+          <>
             Dynamic parity check against <span className="font-mono">cases-part1.json</span> plus R13 self-telemetry &amp; R14 calibration.
-          </p>
-        </div>
-        {data && (
-          <Badge tone={data.passed === data.total ? 'green' : 'amber'}>
-            {data.passed} / {data.total} passed
-          </Badge>
-        )}
-      </div>
+          </>
+        }
+        actions={
+          data && (
+            <Badge tone={data.passed === data.total ? 'green' : 'amber'}>
+              {data.passed} / {data.total} passed
+            </Badge>
+          )
+        }
+      />
 
-      {calibration && (
-        <Panel title="R14 Calibration Metrics" description="Attribution precision, abstention discipline, and evidence-path validity across loaded incidents.">
+      <Panel title="R14 Calibration Metrics" description="Attribution precision, abstention discipline, and evidence-path validity across loaded incidents.">
+        {calPending && <LoadingState>Loading calibration metrics…</LoadingState>}
+        {calError && (
+          <ErrorState
+            title="Calibration metrics could not be loaded"
+            message={calErrObj instanceof Error ? calErrObj.message : undefined}
+            onRetry={() => void refetchCal()}
+          />
+        )}
+        {calibration && (
           <dl className="grid grid-cols-2 gap-3 md:grid-cols-4">
-            <Kpi label="Evaluated incidents" value={fmtInt(calibration.total_incidents)} tone="sky" />
+            <MetricCard label="Evaluated incidents" value={fmtInt(calibration.total_incidents)} tone="blue" />
             <div className="space-y-1.5">
-              <Kpi
+              <MetricCard
                 label="Attribution precision"
                 value={fmtPct(calibration.attribution_precision, 1)}
                 tone={calibration.attribution_precision >= 0.85 ? 'green' : calibration.attribution_precision >= 0.6 ? 'amber' : 'red'}
@@ -57,21 +94,21 @@ export function Scorecard() {
               />
             </div>
             <div className="space-y-1.5">
-              <Kpi
+              <MetricCard
                 label="Abstention rate"
                 value={fmtPct(calibration.abstention_rate, 1)}
-                tone="sky"
+                tone="blue"
               />
               <MeterBar
                 value={calibration.abstention_rate * 100}
                 max={100}
-                tone="sky"
+                tone="blue"
                 label="Abstention rate"
                 heightClass="h-1.5"
               />
             </div>
             <div className="space-y-1.5">
-              <Kpi
+              <MetricCard
                 label="Evidence validity"
                 value={fmtPct(calibration.evidence_path_validity, 1)}
                 tone={calibration.evidence_path_validity >= 0.95 ? 'green' : calibration.evidence_path_validity >= 0.7 ? 'amber' : 'red'}
@@ -86,11 +123,19 @@ export function Scorecard() {
               />
             </div>
           </dl>
-        </Panel>
-      )}
+        )}
+      </Panel>
 
-      {obs && (
-        <Panel title="R13 Platform Self-Telemetry" description="Dead-man's switch heartbeat, 14B operational alerts, and recent pipeline spans.">
+      <Panel title="R13 Platform Self-Telemetry" description="Dead-man's switch heartbeat, 14B operational alerts, and recent pipeline spans.">
+        {obsPending && <LoadingState>Loading platform telemetry…</LoadingState>}
+        {obsError && (
+          <ErrorState
+            title="Platform telemetry could not be loaded"
+            message={obsErrObj instanceof Error ? obsErrObj.message : undefined}
+            onRetry={() => void refetchObs()}
+          />
+        )}
+        {obs && (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <Badge tone={obs.dead_mans_switch.status === 'alive' ? 'green' : 'red'}>
@@ -99,7 +144,7 @@ export function Scorecard() {
               <Badge tone={obs.degraded_mode ? 'amber' : 'green'}>
                 {obs.degraded_mode ? `Degraded: ${obs.degraded_reasons.join(', ')}` : 'Normal mode'}
               </Badge>
-              <span className="text-slate-500">
+              <span className="text-[#64748B]">
                 Last heartbeat {fmtLocal(obs.dead_mans_switch.last_heartbeat_at)}
               </span>
             </div>
@@ -108,83 +153,92 @@ export function Scorecard() {
               {obs.alerts.map((alert) => (
                 <div
                   key={alert.id}
-                  className={`rounded border p-2.5 text-xs ${
+                  className={`rounded-lg border p-3 text-xs ${
                     alert.state === 'firing'
-                      ? 'border-red-300 bg-red-50 text-red-900'
-                      : 'border-slate-200 bg-slate-50 text-slate-800'
+                      ? 'border-red-200 bg-red-50 text-red-900'
+                      : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#172033]'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-mono font-semibold">{alert.id}</span>
                     <Badge tone={alert.state === 'firing' ? 'red' : 'green'}>{alert.state}</Badge>
                   </div>
-                  <p className="mt-1 text-slate-600">{alert.condition}</p>
+                  <p className="mt-1 text-[#64748B]">{alert.condition}</p>
                 </div>
               ))}
             </div>
           </div>
-        </Panel>
-      )}
+        )}
+      </Panel>
 
       <Panel title="Scenarios A–H Parity" description="All rates and exclusions computed dynamically from fixtures + slo.yaml.">
-        {isPending && <EmptyState>Evaluating acceptance scenarios…</EmptyState>}
-        {isError && <EmptyState>Acceptance scorecard could not be loaded.</EmptyState>}
-        {data && (
-          <div className="-m-4 overflow-x-auto">
-            <table className="min-w-full divide-y divide-slate-200">
-              <thead className="bg-slate-50">
-                <tr>
-                  <Th>Scenario</Th>
-                  <Th align="right">Expected Burn</Th>
-                  <Th align="right">Actual Burn</Th>
-                  <Th align="right">Expected UV Error</Th>
-                  <Th align="right">Actual UV Error</Th>
-                  <Th>Excluded</Th>
-                  <Th>Result</Th>
-                  <Th>Action</Th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {data.cases.map((c) => {
-                  const exclCount = Object.values(c.excluded ?? {}).reduce((sum, n) => sum + n, 0)
-                  return (
-                    <tr key={c.id}>
-                      <Td>
-                        <span className="font-mono font-medium text-slate-900">{c.id}</span>{' '}
-                        <span className="text-slate-600">{c.title}</span>
-                      </Td>
-                      <Td align="right" className="font-mono">
-                        {c.expected_burn === null ? '—' : fmtBurn(c.expected_burn)}
-                      </Td>
-                      <Td align="right" className="font-mono">
-                        {fmtBurn(c.actual_burn)}
-                      </Td>
-                      <Td align="right" className="font-mono">
-                        {c.expected_error_rate === null ? '—' : fmtPct(c.expected_error_rate, 2)}
-                      </Td>
-                      <Td align="right" className="font-mono">
-                        {fmtPct(c.actual_error_rate, 2)}
-                      </Td>
-                      <Td className="font-mono text-xs text-slate-600">{fmtInt(exclCount)}</Td>
-                      <Td>
-                        <Badge tone={c.passed ? 'green' : 'red'}>{c.passed ? 'PASS' : 'FAIL'}</Badge>
-                      </Td>
-                      <Td>
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          disabled={loadMut.isPending}
-                          onClick={() => loadMut.mutate(c.id)}
-                        >
-                          Inspect
-                        </Button>
-                      </Td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
+        {inspectError && (
+          <div role="alert" className="mb-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-900">
+            Failed to load scenario: {inspectError}
           </div>
+        )}
+        {isPending && <LoadingState>Evaluating acceptance scenarios…</LoadingState>}
+        {isError && (
+          <ErrorState
+            title="Acceptance scorecard could not be loaded"
+            message={error instanceof Error ? error.message : undefined}
+            onRetry={() => void refetch()}
+          />
+        )}
+        {data && (
+          <DataTable minWidthClass="min-w-[44rem]" className="-m-4">
+            <thead>
+              <tr>
+                <Th>Scenario</Th>
+                <Th align="right">Expected Burn</Th>
+                <Th align="right">Actual Burn</Th>
+                <Th align="right">Expected UV Error</Th>
+                <Th align="right">Actual UV Error</Th>
+                <Th>Excluded</Th>
+                <Th>Result</Th>
+                <Th>Action</Th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#E2E8F0]/60">
+              {data.cases.map((c) => {
+                const exclCount = Object.values(c.excluded ?? {}).reduce((sum, n) => sum + n, 0)
+                return (
+                  <tr key={c.id}>
+                    <Td>
+                      <span className="font-mono font-medium text-[#172033]">{c.id}</span>{' '}
+                      <span className="text-[#64748B]">{c.title}</span>
+                    </Td>
+                    <Td align="right" className="font-mono">
+                      {c.expected_burn === null ? '—' : fmtBurn(c.expected_burn)}
+                    </Td>
+                    <Td align="right" className="font-mono">
+                      {fmtBurn(c.actual_burn)}
+                    </Td>
+                    <Td align="right" className="font-mono">
+                      {c.expected_error_rate === null ? '—' : fmtPct(c.expected_error_rate, 2)}
+                    </Td>
+                    <Td align="right" className="font-mono">
+                      {fmtPct(c.actual_error_rate, 2)}
+                    </Td>
+                    <Td className="font-mono text-xs text-[#64748B]">{fmtInt(exclCount)}</Td>
+                    <Td>
+                      <Badge tone={c.passed ? 'green' : 'red'}>{c.passed ? 'PASS' : 'FAIL'}</Badge>
+                    </Td>
+                    <Td>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={loadMut.isPending}
+                        onClick={() => loadMut.mutate(c.id)}
+                      >
+                        {loadMut.isPending && loadMut.variables === c.id ? 'Loading…' : 'Inspect'}
+                      </Button>
+                    </Td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </DataTable>
         )}
       </Panel>
     </div>

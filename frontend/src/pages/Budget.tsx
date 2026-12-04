@@ -1,23 +1,46 @@
 import { useState } from 'react'
 import { exportSloSpec } from '../api/client'
 import { useIncidents, useSample, useServices, useSloConfig } from '../api/queries'
-import { Badge, Button, EmptyState, Kpi, MeterBar, Panel, Td, Th } from '../components/ui'
+import {
+  Badge,
+  Button,
+  DataTable,
+  EmptyState,
+  ErrorState,
+  LoadingState,
+  MeterBar,
+  MetricCard,
+  PageHeader,
+  Panel,
+  Td,
+  Th,
+} from '../components/ui'
 import { fmtBurn, fmtInt, fmtPct } from '../lib/format'
+import { navigate } from '../lib/route'
 
 const DEFAULT_RPS = 100
 const DEFAULT_EXCLUSIONS = ['canary-route', 'mesh-local-rate-limit', 'retried-attempt']
 
 export function Budget() {
-  const { data: sample, isPending, isError } = useSample()
+  const { data: sample, isPending, isError, error, refetch } = useSample()
   const { data: incidents } = useIncidents()
   const { data: sloCfg } = useSloConfig()
   const { data: svcDirectory } = useServices()
   const [exportedYaml, setExportedYaml] = useState<string | null>(null)
+  const [exportFormat, setExportFormat] = useState<'openslo' | 'prometheus' | null>(null)
   const [exportError, setExportError] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
 
-  if (isPending) return <EmptyState>Loading error budget…</EmptyState>
-  if (isError) return <EmptyState>The error budget could not be loaded.</EmptyState>
+  if (isPending) return <LoadingState>Loading error budget…</LoadingState>
+  if (isError) {
+    return (
+      <ErrorState
+        title="The error budget could not be loaded"
+        message={error instanceof Error ? error.message : undefined}
+        onRetry={() => void refetch()}
+      />
+    )
+  }
 
   const primarySvc = sloCfg?.services ? Object.values(sloCfg.services)[0] : undefined
   const objective = primarySvc?.objective ?? sample.objective
@@ -39,6 +62,7 @@ export function Budget() {
     setCopied(false)
     try {
       const res = await exportSloSpec(fmt)
+      setExportFormat(fmt)
       setExportedYaml(res.yaml)
     } catch (err) {
       setExportError(err instanceof Error ? err.message : String(err))
@@ -59,47 +83,68 @@ export function Budget() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h1 className="text-xl font-semibold text-slate-900">Error budget</h1>
-          <p className="text-sm text-slate-500">
+      <PageHeader
+        title="Error budget"
+        subtitle={
+          <>
             Objective {fmtPct(objective, 1)} over {windowDays} days · method{' '}
             <span className="font-mono">{primarySvc?.budgeting_method ?? 'occurrences'}</span>
-          </p>
-        </div>
-        <div className="flex gap-2">
-          <Button variant="secondary" onClick={() => void handleExport('openslo')}>
-            Export OpenSLO
-          </Button>
-          <Button variant="secondary" onClick={() => void handleExport('prometheus')}>
-            Export PrometheusRule
-          </Button>
-        </div>
-      </div>
+          </>
+        }
+        actions={
+          <>
+            <Button variant="secondary" onClick={() => void handleExport('openslo')}>
+              Export OpenSLO
+            </Button>
+            <Button variant="secondary" onClick={() => void handleExport('prometheus')}>
+              Export PrometheusRule
+            </Button>
+          </>
+        }
+      />
 
       {exportError && (
-        <div role="alert" className="rounded-md border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-900">
+        <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-900">
           Failed to export SLO spec: {exportError}
         </div>
       )}
 
       {exportedYaml && (
-        <Panel title="Exported SLO Spec" description="Generated directly from config/slo.yaml.">
-          <div className="mb-2 flex justify-end">
-            <Button size="sm" variant="secondary" onClick={() => void handleCopy()}>
-              {copied ? 'Copied' : 'Copy YAML'}
-            </Button>
-          </div>
-          <pre className="max-h-56 overflow-auto rounded bg-slate-900 p-3 font-mono text-xs text-slate-100">
+        <Panel
+          title={`Exported ${exportFormat === 'prometheus' ? 'PrometheusRule' : 'OpenSLO'} Spec`}
+          description="Generated directly from config/slo.yaml."
+          actions={
+            <>
+              <Button size="sm" variant="secondary" onClick={() => void handleCopy()}>
+                {copied ? 'Copied' : 'Copy YAML'}
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  setExportedYaml(null)
+                  setExportFormat(null)
+                }}
+              >
+                Close
+              </Button>
+            </>
+          }
+        >
+          <pre className="max-h-56 overflow-auto rounded bg-[#172033] p-3 font-mono text-xs text-slate-100">
             {exportedYaml}
           </pre>
         </Panel>
       )}
 
       <dl className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <Kpi label="Objective" value={fmtPct(objective, 1)} tone="sky" sub="user-visible success" />
-        <Kpi label="Allowed failures" value={fmtInt(allowedFailures)} sub={`of ${fmtInt(totalRequests)} requests in ${windowDays} days`} />
-        <Kpi
+        <MetricCard label="Objective" value={fmtPct(objective, 1)} tone="blue" sub="user-visible success" />
+        <MetricCard
+          label="Allowed failures"
+          value={fmtInt(allowedFailures)}
+          sub={`of ${fmtInt(totalRequests)} requests (${windowDays}d · assumed ${DEFAULT_RPS} RPS baseline)`}
+        />
+        <MetricCard
           label="Consumed by worst incident"
           value={worst ? fmtPct(consumed, 2) : '—'}
           tone={!worst ? 'neutral' : consumed >= 0.75 ? 'red' : consumed >= 0.25 ? 'amber' : 'green'}
@@ -114,10 +159,20 @@ export function Budget() {
         >
           <div className="space-y-2">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-medium text-slate-700">
-                {worst.id} ({fmtInt(worst.indicator.errors)} / {fmtInt(allowedFailures)} allowed failures)
+              <span className="font-medium text-[#172033]">
+                <a
+                  href={`#/incidents/${encodeURIComponent(worst.id)}`}
+                  onClick={(e) => {
+                    e.preventDefault()
+                    navigate(`/incidents/${encodeURIComponent(worst.id)}`)
+                  }}
+                  className="font-mono text-[#2563EB] underline-offset-2 hover:underline"
+                >
+                  {worst.id}
+                </a>{' '}
+                ({fmtInt(worst.indicator.errors)} / {fmtInt(allowedFailures)} allowed failures)
               </span>
-              <span className="font-mono font-semibold text-slate-900">{fmtPct(consumed, 2)} consumed</span>
+              <span className="font-mono font-semibold text-[#172033]">{fmtPct(consumed, 2)} consumed</span>
             </div>
             <MeterBar
               value={Math.min(consumed * 100, 100)}
@@ -138,61 +193,62 @@ export function Budget() {
 
       {worst && (
         <Panel id="ladder" title={`Burn ladder · ${worst.id}`} description="Long and short windows must both burn to fire a tier.">
-          <div className="-m-4 overflow-x-auto">
-            <table className="min-w-full divide-y divide-slate-200">
-              <caption className="sr-only">Burn-rate tiers evaluated for the worst incident</caption>
-              <thead className="bg-slate-50">
-                <tr>
-                  <Th>Tier</Th>
-                  <Th align="right">Long window burn</Th>
-                  <Th align="right">Short window burn</Th>
-                  <Th align="right">Factor</Th>
-                  <Th>Threshold meter</Th>
-                  <Th>Result</Th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {worst.indicator.ladder.map((tier) => {
-                  const effectiveBurn = Math.max(tier.long ?? 0, tier.short ?? 0)
-                  const meterMax = Math.max(tier.factor * 2, effectiveBurn, 1)
-                  const thresholdPct = (tier.factor / meterMax) * 100
-                  return (
-                    <tr key={tier.tier}>
-                      <Td>Tier {tier.tier}</Td>
-                      <Td align="right">
-                        <span className="font-mono">{tier.long === null ? 'not covered' : fmtBurn(tier.long)}</span>
-                      </Td>
-                      <Td align="right">
-                        <span className="font-mono">{tier.short === null ? 'not covered' : fmtBurn(tier.short)}</span>
-                      </Td>
-                      <Td align="right">
-                        <span className="font-mono">{fmtBurn(tier.factor)}</span>
-                      </Td>
-                      <Td className="min-w-28">
-                        <MeterBar
-                          value={effectiveBurn}
-                          max={meterMax}
-                          tone={tier.firing ? (tier.action === 'page' ? 'red' : 'amber') : 'green'}
-                          thresholdPct={thresholdPct}
-                          label={`Tier ${tier.tier} burn vs ${fmtBurn(tier.factor)} threshold`}
-                        />
-                      </Td>
-                      <Td>
-                        {tier.firing ? (
-                          <Badge tone={tier.action === 'page' ? 'red' : 'amber'}>
-                            Fires · {tier.action === 'page' ? 'page' : tier.action}
-                          </Badge>
-                        ) : (
-                          <Badge tone="green">Below threshold</Badge>
-                        )}
-                      </Td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
-          </div>
-          <p className="mt-3 text-xs text-slate-500">
+          <DataTable
+            caption="Burn-rate tiers evaluated for the worst incident"
+            minWidthClass="min-w-[40rem]"
+            className="-m-4"
+          >
+            <thead>
+              <tr>
+                <Th>Tier</Th>
+                <Th align="right">Long window burn</Th>
+                <Th align="right">Short window burn</Th>
+                <Th align="right">Factor</Th>
+                <Th>Threshold meter</Th>
+                <Th>Result</Th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#E2E8F0]/60">
+              {worst.indicator.ladder.map((tier) => {
+                const effectiveBurn = Math.max(tier.long ?? 0, tier.short ?? 0)
+                const meterMax = Math.max(tier.factor * 2, effectiveBurn, 1)
+                const thresholdPct = (tier.factor / meterMax) * 100
+                return (
+                  <tr key={tier.tier}>
+                    <Td>Tier {tier.tier}</Td>
+                    <Td align="right">
+                      <span className="font-mono">{tier.long === null ? 'not covered' : fmtBurn(tier.long)}</span>
+                    </Td>
+                    <Td align="right">
+                      <span className="font-mono">{tier.short === null ? 'not covered' : fmtBurn(tier.short)}</span>
+                    </Td>
+                    <Td align="right">
+                      <span className="font-mono">{fmtBurn(tier.factor)}</span>
+                    </Td>
+                    <Td className="min-w-28">
+                      <MeterBar
+                        value={effectiveBurn}
+                        max={meterMax}
+                        tone={tier.firing ? (tier.action === 'page' ? 'red' : 'amber') : 'green'}
+                        thresholdPct={thresholdPct}
+                        label={`Tier ${tier.tier} burn vs ${fmtBurn(tier.factor)} threshold`}
+                      />
+                    </Td>
+                    <Td>
+                      {tier.firing ? (
+                        <Badge tone={tier.action === 'page' ? 'red' : 'amber'}>
+                          Fires · {tier.action === 'page' ? 'page' : tier.action}
+                        </Badge>
+                      ) : (
+                        <Badge tone="green">Below threshold</Badge>
+                      )}
+                    </Td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </DataTable>
+          <p className="mt-6 text-xs text-[#64748B]">
             A tier whose long window the data cannot cover fires on its short window alone, and is marked not covered.
           </p>
         </Panel>
@@ -200,70 +256,84 @@ export function Budget() {
 
       <Panel id="exclusions" title="Exclusions applied" description="Requests removed from the user-visible rate, by rule.">
         {!incidents || incidents.length === 0 ? (
-          <EmptyState>Load an incident to compare exclusion counts per rule.</EmptyState>
+          <EmptyState
+            action={
+              <Button onClick={() => navigate('/incidents')}>Load a scenario</Button>
+            }
+          >
+            Load an incident to compare exclusion counts per rule.
+          </EmptyState>
         ) : (
-          <div className="-m-4 overflow-x-auto">
-            <table className="min-w-full divide-y divide-slate-200">
-              <caption className="sr-only">Requests removed by each exclusion rule, per incident</caption>
-              <thead className="bg-slate-50">
-                <tr>
-                  <Th>Rule</Th>
-                  {incidents.map((incident) => (
-                    <Th key={incident.id} align="right">
+          <DataTable
+            caption="Requests removed by each exclusion rule, per incident"
+            minWidthClass="min-w-[32rem]"
+            className="-m-4"
+          >
+            <thead>
+              <tr>
+                <Th>Rule</Th>
+                {incidents.map((incident) => (
+                  <Th key={incident.id} align="right">
+                    <a
+                      href={`#/incidents/${encodeURIComponent(incident.id)}`}
+                      onClick={(e) => {
+                        e.preventDefault()
+                        navigate(`/incidents/${encodeURIComponent(incident.id)}`)
+                      }}
+                      className="font-mono text-[#2563EB] underline-offset-2 hover:underline"
+                    >
                       {incident.id}
-                    </Th>
+                    </a>
+                  </Th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#E2E8F0]/60">
+              {exclusionIds.map((rule) => (
+                <tr key={rule}>
+                  <Td>
+                    <span className="font-mono text-[0.8125rem]">{rule}</span>
+                  </Td>
+                  {incidents.map((incident) => (
+                    <Td key={incident.id} align="right">
+                      {fmtInt(incident.indicator.excluded[rule] ?? 0)}
+                    </Td>
                   ))}
                 </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {exclusionIds.map((rule) => (
-                  <tr key={rule}>
-                    <Td>
-                      <span className="font-mono text-[0.8125rem]">{rule}</span>
-                    </Td>
-                    {incidents.map((incident) => (
-                      <Td key={incident.id} align="right">
-                        {fmtInt(incident.indicator.excluded[rule] ?? 0)}
-                      </Td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+              ))}
+            </tbody>
+          </DataTable>
         )}
       </Panel>
 
       {services.length > 0 && (
         <Panel id="services" title="Service directory" description="Edge-path membership and downstream dependencies from config/services.yaml.">
-          <div className="-m-4 overflow-x-auto">
-            <table className="min-w-full divide-y divide-slate-200">
-              <thead className="bg-slate-50">
-                <tr>
-                  <Th>Service</Th>
-                  <Th>Owner</Th>
-                  <Th>Edge path</Th>
-                  <Th>Depends on</Th>
+          <DataTable minWidthClass="min-w-[36rem]" className="-m-4">
+            <thead>
+              <tr>
+                <Th>Service</Th>
+                <Th>Owner</Th>
+                <Th>Edge path</Th>
+                <Th>Depends on</Th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#E2E8F0]/60">
+              {services.map((svc) => (
+                <tr key={svc.id}>
+                  <Td className="font-mono">{svc.id}</Td>
+                  <Td className="font-mono text-xs text-[#64748B]">{svc.owner}</Td>
+                  <Td>
+                    <Badge tone={svc.edge_path ? 'blue' : 'neutral'}>
+                      {svc.edge_path ? 'Edge path' : 'Off-edge'}
+                    </Badge>
+                  </Td>
+                  <Td className="font-mono text-xs text-[#64748B]">
+                    {svc.depends_on?.length ? svc.depends_on.join(', ') : '—'}
+                  </Td>
                 </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {services.map((svc) => (
-                  <tr key={svc.id}>
-                    <Td className="font-mono">{svc.id}</Td>
-                    <Td className="font-mono text-xs text-slate-600">{svc.owner}</Td>
-                    <Td>
-                      <Badge tone={svc.edge_path ? 'sky' : 'neutral'}>
-                        {svc.edge_path ? 'Edge path' : 'Off-edge'}
-                      </Badge>
-                    </Td>
-                    <Td className="font-mono text-xs text-slate-600">
-                      {svc.depends_on?.length ? svc.depends_on.join(', ') : '—'}
-                    </Td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+              ))}
+            </tbody>
+          </DataTable>
         </Panel>
       )}
     </div>

@@ -39,3 +39,19 @@ def test_live_adapters_query_and_degraded_mode() -> None:
     )
     tempo = TempoTraces()
     assert len(tempo.failing_client_spans(win)) == 1
+
+
+@respx.mock
+def test_loki_preserves_timestamps_and_distinct_log_ids() -> None:
+    win = Window(datetime(2026, 12, 3, 2, 0, tzinfo=UTC), datetime(2026, 12, 3, 2, 5, tzinfo=UTC))
+    ns = int(datetime(2026, 12, 3, 2, 1, tzinfo=UTC).timestamp()) * 1_000_000_000
+    respx.get("http://127.0.0.1:3100/loki/api/v1/query_range").mock(
+        return_value=httpx.Response(200, json={"data": {"result": [
+            {"stream": {"level": "ERROR"}, "values": [[str(ns), "first"], [str(ns + 1_000_000_000), "second"]]}
+        ]}})
+    )
+    logs = LokiLogs().query("payments-api", win)
+    assert len(logs) == 2
+    assert logs[0].timestamp == datetime(2026, 12, 3, 2, 1, tzinfo=UTC)
+    assert logs[1].timestamp == datetime(2026, 12, 3, 2, 1, 1, tzinfo=UTC)
+    assert logs[0].id != logs[1].id

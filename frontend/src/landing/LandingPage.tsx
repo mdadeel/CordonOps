@@ -6,12 +6,180 @@ type AutonomyKey = 'L0' | 'L1' | 'L2' | 'L3'
 
 const NAV_LINKS: { href: string; label: string }[] = [
   { href: '#problem', label: 'Problem' },
-  { href: '#chain', label: 'Chain' },
+  { href: '#chain', label: 'Pipeline' },
   { href: '#decisions', label: 'Decisions' },
   { href: '#ai', label: 'Agent' },
+  { href: '#guardrails', label: 'Guardrails' },
   { href: '#scenarios', label: 'Scenarios' },
   { href: '#architecture', label: 'Architecture' },
-  { href: '#roles', label: 'Roles' },
+]
+
+const WORKSPACE_ROUTES: { href: string; label: string; desc: string }[] = [
+  { href: '#/incidents', label: 'Incident Queue', desc: 'Replay A–R & inspect active SEV-1/2s' },
+  { href: '#/approvals', label: 'Approvals', desc: 'Review & authorize pending remediations' },
+  { href: '#/budget', label: 'Error Budget', desc: '30-day SLO burn & service directory' },
+  { href: '#/scorecard', label: 'Scorecard', desc: 'Acceptance parity & R13/R14 calibration' },
+]
+
+const PROBLEM_TIMELINE: {
+  time: string
+  title: string
+  body: string
+  tone: 'info' | 'critical'
+}[] = [
+  {
+    time: '02:01 BST · Commit a41f9c2',
+    title: 'Pool for ledger-service drops 200 → 20',
+    body: 'A sync in infra/mesh drops ledger-service maxConnections from 200 to 20 and http1MaxPendingRequests from 1024 to 10.',
+    tone: 'info',
+  },
+  {
+    time: '02:05 BST · Pager fires',
+    title: '503s at 14.2%, all 6 pods Running',
+    body: 'Prometheus reports payments-api at 14.2% errors over five minutes. Every readiness probe stays green on all six pods.',
+    tone: 'critical',
+  },
+  {
+    time: '02:05–02:27 BST · Two wrong fixes',
+    title: 'Restarted, then scaled to 12 replicas',
+    body: 'On-call restarts payments-api, then scales it to 12 replicas. The error rate holds steady while 22 minutes of budget vanish.',
+    tone: 'critical',
+  },
+  {
+    time: 'Verdict',
+    title: 'You restarted the victim, not the cause.',
+    body: 'payments-api was healthy. Sidecars rejected connections to ledger-service with upstream_cx_overflow and 503 UO from one edited YAML field.',
+    tone: 'info',
+  },
+]
+
+const MISSED_TELEMETRY: { source: string; reading: string }[] = [
+  { source: 'Prometheus', reading: 'payments-api 14.2% (5m)' },
+  { source: 'Loki', reading: 'unstructured proxy JSON' },
+  { source: 'OpenTelemetry', reading: '503 on ledger client span' },
+  { source: 'Envoy mesh', reading: 'upstream_cx_overflow · UO' },
+]
+
+const PIPELINE_STAGES: {
+  num: string
+  title: string
+  desc: string
+  reqs: string[]
+  highlight?: boolean
+}[] = [
+  {
+    num: '01',
+    title: 'Collect',
+    desc: 'Ingest metrics, logs and traces through one OpenTelemetry Collector with tail sampling that keeps every error trace.',
+    reqs: ['R7'],
+  },
+  {
+    num: '02',
+    title: 'Observe',
+    desc: 'Evaluate 72 hours of 1-minute counters across four burn tiers, latency SLIs and per-merchant SLIs with visible exclusions.',
+    reqs: ['R1', 'R8'],
+  },
+  {
+    num: '03',
+    title: 'Correlate',
+    desc: 'Query PromQL, LogQL and TraceQL, join spans by trace_id and exemplars, and report every missing link as a gap.',
+    reqs: ['R9'],
+  },
+  {
+    num: '04',
+    title: 'Attribute',
+    desc: 'Classify 5xx and 429 failures by response_flags and reporter across four change sources, ranked by mechanism over recency.',
+    reqs: ['R2', 'R10'],
+    highlight: true,
+  },
+  {
+    num: '05',
+    title: 'Decide',
+    desc: 'Measure real blast radius, separate internal retries from user errors, set severity, and build a safety-tagged recovery ladder.',
+    reqs: ['R3', 'R4'],
+  },
+  {
+    num: '06',
+    title: 'Remediate',
+    desc: 'Run fixes as a Git Saga: safety chain, revert PR, human approval and CI, sync check, and reverse compensations.',
+    reqs: ['R11'],
+  },
+  {
+    num: '07',
+    title: 'Verify',
+    desc: 'Track cause removed and symptom resolved separately with a hold window so metastable retry storms never close prematurely.',
+    reqs: ['R12'],
+  },
+  {
+    num: '08',
+    title: 'Learn',
+    desc: 'Score attribution precision and abstentions, draft a post-incident timeline, and feed past corrections into future incidents.',
+    reqs: ['R14'],
+  },
+]
+
+const DECISIONS: {
+  id: string
+  title: string
+  tag: string
+  naiveText: string
+  naiveMeta: string
+  honestText: string
+  honestMeta: string
+}[] = [
+  {
+    id: 'D1',
+    title: 'D1 · Is the SLO actually burning?',
+    tag: 'Observe · R1, R8',
+    naiveText: 'The 5-minute panel reads 14.2% errors. Wake the on-call engineer immediately.',
+    naiveMeta: 'raw: 4,260 / 30,000 = 14.2% · single 5m window',
+    honestText:
+      'Canary traffic is excluded at gateway-edge, leaving 0.07% stable errors (0.7× burn inside 99.9%). Two burn windows filter short spikes.',
+    honestMeta: '0.136 × 1.0 + 0.864 × 0.007 = 0.142 · edge burn 0.7×',
+  },
+  {
+    id: 'D2',
+    title: 'D2 · Is the failing service broken?',
+    tag: 'Attribute · R2, R10',
+    naiveText: 'payments-api is returning 503s, so restart or scale payments-api right now.',
+    naiveMeta: 'caller span status: 503 · pods 6/6 Running',
+    honestText:
+      'payments-api is healthy. Flag UO and upstream_cx_overflow point to DestinationRule/ledger-service. Naming a service alone is never a cause.',
+    honestMeta: 'object + field + previous → current + commit a41f9c2',
+  },
+  {
+    id: 'D3',
+    title: 'D3 · Auto-fix or human owns it?',
+    tag: 'Decide · R4, R11',
+    naiveText: 'The old YAML value sits in Git. Auto-revert the pool limit now.',
+    naiveMeta: 'out-of-band patch → self-heal reverts in 30s',
+    honestText:
+      'A limit of 20 may be a human emergency fix, or Argo CD self-heal will revert in 30s. The platform proposes and waits.',
+    honestMeta: 'human < 30 min or self-heal active → 409 ESCALATED',
+  },
+]
+
+const AGENT_TASKS: { num: string; title: string; desc: string }[] = [
+  {
+    num: '01 · Unstructured logs',
+    title: 'Decode unstructured proxy JSON logs',
+    desc: 'Reads proxy log lines and RESPONSE_FLAGS to separate connection-pool overflow (UO), host ejection (UH), deadline (UT), and rate-limit shedding (RL).',
+  },
+  {
+    num: '02 · Diff & commit intent',
+    title: 'Check whether a commit was intentional',
+    desc: 'Reads the diff, commit message, author and timing together so it never mistakes a deliberate EMERGENCY- mitigation for a typo.',
+  },
+  {
+    num: '03 · Dependency graph',
+    title: 'Separate lookalike service names by path',
+    desc: 'Traces the dependency graph so fx-rates-service on the edge path is never confused with fx-rates-cache behind an internal consumer.',
+  },
+  {
+    num: '04 · Calibrated narrative',
+    title: 'Say "I don\'t know" with missing gaps',
+    desc: 'Writes plain-English explanations listing what is confirmed, what is inferred, and which telemetry gaps forced NEEDS_REVIEW.',
+  },
 ]
 
 const AUTONOMY_LEVELS: { key: AutonomyKey; tag: string; desc: string; defaultFor: string }[] = [
@@ -51,6 +219,76 @@ const TYPED_TOOLS = [
   'open_revert_pr',
 ]
 
+const REFUSAL_CASES: { title: string; desc: string }[] = [
+  {
+    title: 'Recent human change',
+    desc: 'Any target edited within 30 minutes by an identified human principal stops with author, age and HUMAN_CHANGE_RECENT.',
+  },
+  {
+    title: 'Declared emergency pattern',
+    desc: 'Commits matching EMERGENCY- are treated as deliberate mitigations and never auto-reverted while traffic stabilizes.',
+  },
+  {
+    title: 'Self-healing controller conflict',
+    desc: 'When Argo CD or Flux self-heal owns the path and reverts edits in 30s, the platform refuses and escalates.',
+  },
+  {
+    title: 'Irreversible cluster actions',
+    desc: 'Namespace deletion, forced rollout restarts, and credential revocation always stay blocked until a named human approves.',
+  },
+]
+
+const GUARDRAIL_LAYERS: { tag: string; title: string; desc: string }[] = [
+  {
+    tag: 'INPUT',
+    title: 'Untrusted text',
+    desc: 'Logs, commit messages, PR bodies and spans stay data. Injected commands are flagged as evidence and never followed.',
+  },
+  {
+    tag: 'TOOL',
+    title: 'Allowlist and schema',
+    desc: 'Only typed read and PR tools run, each validated by JSON schema with dry-run and idempotency keys. Zero shell writes.',
+  },
+  {
+    tag: 'OUTPUT',
+    title: 'Verified evidence IDs',
+    desc: 'Outputs must match JSON schema. Invented metric or span IDs and made-up confidence numbers are rejected immediately.',
+  },
+  {
+    tag: 'POLICY',
+    title: 'Safety guard chain',
+    desc: 'Code guards run before any write. The model can never override a refusal or raise its own autonomy level.',
+  },
+  {
+    tag: 'BUDGET',
+    title: 'Step and loop caps',
+    desc: 'Hard caps limit steps, tool calls, tokens and wall-clock time. Repeated plans trigger loop shutdown and human escalation.',
+  },
+]
+
+const ARCHITECTURE_CARDS: { tag: string; title: string; desc: string }[] = [
+  {
+    tag: 'Ports & Adapters',
+    title: 'The core owns the ports',
+    desc: 'SLO math, attribution, safety chain and guardrails import zero web, DB or LLM SDKs. Architecture tests block leaks at build time.',
+  },
+  {
+    tag: 'Chain of Responsibility',
+    title: 'Code guards gate every action',
+    desc: 'Human recency, emergency, self-heal, sync window, idempotency, blast radius, autonomy and approval run in order. Refusals name the exact guard.',
+  },
+  {
+    tag: 'Command + Saga',
+    title: 'GitOps fixes run as Sagas',
+    desc: 'Remediation runs through revert PR, CI and sync verification with an idempotency key and reverse compensations if a step fails.',
+  },
+  {
+    tag: 'High availability · R17',
+    title: 'Two instances, shared outbox',
+    desc: 'Two API servers behind a load balancer and an independent worker share idempotency keys and outbox state across restarts.',
+  },
+]
+
 const PATTERNS = [
   'Pipes and Filters',
   'Strategy + Specification',
@@ -64,16 +302,39 @@ const PATTERNS = [
   'Observer / Domain Events',
 ]
 
+const ROLES: { num: string; title: string; desc: string }[] = [
+  {
+    num: 'Role 01',
+    title: 'SRE on call',
+    desc: 'See what is burning, which dependency broke, what action is safe, and what the platform already handled at 02:05.',
+  },
+  {
+    num: 'Role 02',
+    title: 'Platform engineer',
+    desc: 'Get the exact object, field and commit diff, plus proof the proposed PR will not fight Argo CD or Flux.',
+  },
+  {
+    num: 'Role 03',
+    title: 'Service owner',
+    desc: 'Inspect every metric, log line and trace span linking or exonerating your service before confirming or overriding attribution.',
+  },
+  {
+    num: 'Role 04',
+    title: 'Engineering manager',
+    desc: 'Track remaining 30-day error budget, which incidents burned it, and severity grounded in user impact rather than alert volume.',
+  },
+]
+
 function BrandMark() {
   return (
-    <svg className="brand__mark" viewBox="0 0 28 28" fill="none" aria-hidden="true">
-      <rect x="1.5" y="1.5" width="25" height="25" rx="7" stroke="var(--lime-400)" strokeWidth="1.5" />
-      <circle cx="9" cy="10" r="2.25" stroke="var(--lime-400)" strokeWidth="1.5" />
-      <circle cx="19" cy="10" r="2.25" stroke="var(--lime-400)" strokeWidth="1.5" />
-      <circle cx="14" cy="19" r="2.25" stroke="var(--text)" strokeWidth="1.5" />
+    <svg className="h-6 w-6 shrink-0" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+      <rect x="1.5" y="1.5" width="25" height="25" rx="6" fill="#EFF6FF" stroke="#2563EB" strokeWidth="1.5" />
+      <circle cx="9" cy="10" r="2.25" stroke="#2563EB" strokeWidth="1.5" />
+      <circle cx="19" cy="10" r="2.25" stroke="#2563EB" strokeWidth="1.5" />
+      <circle cx="14" cy="19" r="2.25" stroke="#172033" strokeWidth="1.5" />
       <path
         d="M11 10H17M10.2 12L12.8 17M17.8 12L15.2 17"
-        stroke="var(--lime-400)"
+        stroke="#2563EB"
         strokeWidth="1.5"
         strokeLinecap="round"
       />
@@ -81,49 +342,33 @@ function BrandMark() {
   )
 }
 
-function RefusalCross() {
+function SectionEyebrow({ children }: { children: string }) {
   return (
-    <span className="refusal-icon" aria-hidden="true">
-      <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-        <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-      </svg>
-    </span>
+    <p className="text-xs font-semibold uppercase tracking-wider text-[#2563EB]">{children}</p>
   )
 }
 
-function prefersReducedMotion(): boolean {
-  return typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
-}
-
 export function LandingPage() {
-  const rootRef = useRef<HTMLDivElement>(null)
   const navToggleRef = useRef<HTMLButtonElement>(null)
   const scenariosRef = useRef<HTMLElement>(null)
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({})
-  const switchTimerRef = useRef<number | null>(null)
 
-  const [isScrolled, setIsScrolled] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const [activeLevel, setActiveLevel] = useState<AutonomyKey>('L1')
   const [activeScenarioId, setActiveScenarioId] = useState('A')
-  const [isSwitching, setIsSwitching] = useState(false)
 
   const activeScenario: ScenarioItem =
     SCENARIOS.find((item) => item.id === activeScenarioId) ?? SCENARIOS[0]
   const activeLevelObj = AUTONOMY_LEVELS.find((lvl) => lvl.key === activeLevel) ?? AUTONOMY_LEVELS[1]
+
+  const baselineScenarios = SCENARIOS.filter((item) => item.group === 'baseline')
+  const advancedScenarios = SCENARIOS.filter((item) => item.group === 'advanced')
 
   useEffect(() => {
     document.documentElement.classList.add('is-landing')
     return () => {
       document.documentElement.classList.remove('is-landing')
     }
-  }, [])
-
-  useEffect(() => {
-    const syncNav = () => setIsScrolled(window.scrollY > 12)
-    syncNav()
-    window.addEventListener('scroll', syncNav, { passive: true })
-    return () => window.removeEventListener('scroll', syncNav)
   }, [])
 
   useEffect(() => {
@@ -138,115 +383,11 @@ export function LandingPage() {
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [menuOpen])
 
-  useEffect(() => {
-    const root = rootRef.current
-    if (!root) return
-
-    const revealEls = Array.from(root.querySelectorAll<HTMLElement>('.reveal'))
-    if (prefersReducedMotion() || !('IntersectionObserver' in window)) {
-      revealEls.forEach((el) => el.classList.add('is-visible'))
-    } else {
-      const revealObserver = new IntersectionObserver(
-        (entries, observer) => {
-          entries.forEach((entry) => {
-            if (entry.isIntersecting) {
-              entry.target.classList.add('is-visible')
-              observer.unobserve(entry.target)
-            }
-          })
-        },
-        { threshold: 0.12, rootMargin: '0px 0px -32px 0px' },
-      )
-      revealEls.forEach((el) => revealObserver.observe(el))
-      return () => revealObserver.disconnect()
-    }
-  }, [])
-
-  useEffect(() => {
-    const root = rootRef.current
-    if (!root) return
-
-    const counterEls = Array.from(root.querySelectorAll<HTMLElement>('[data-counter]'))
-    if (counterEls.length === 0) return
-
-    const rafIds: number[] = []
-    const animateCounter = (el: HTMLElement) => {
-      const target = Number.parseFloat(el.dataset.counter ?? '0')
-      const decimals = Number.parseInt(el.dataset.decimals ?? '0', 10)
-      const suffix = el.dataset.suffix ?? ''
-      const format = (val: number) => `${val.toFixed(decimals)}${suffix}`
-
-      if (prefersReducedMotion()) {
-        el.textContent = format(target)
-        return
-      }
-
-      const duration = 650
-      const start = performance.now()
-      const tick = (now: number) => {
-        const progress = Math.min((now - start) / duration, 1)
-        const eased = 1 - Math.pow(1 - progress, 3)
-        el.textContent = format(target * eased)
-        if (progress < 1) {
-          rafIds.push(requestAnimationFrame(tick))
-        } else {
-          el.textContent = format(target)
-        }
-      }
-      rafIds.push(requestAnimationFrame(tick))
-    }
-
-    if (prefersReducedMotion() || !('IntersectionObserver' in window)) {
-      counterEls.forEach(animateCounter)
-      return () => rafIds.forEach(cancelAnimationFrame)
-    }
-
-    const counterObserver = new IntersectionObserver(
-      (entries, observer) => {
-        entries.forEach((entry) => {
-          if (entry.isIntersecting) {
-            animateCounter(entry.target as HTMLElement)
-            observer.unobserve(entry.target)
-          }
-        })
-      },
-      { threshold: 0.35 },
-    )
-    counterEls.forEach((el) => counterObserver.observe(el))
-
-    return () => {
-      counterObserver.disconnect()
-      rafIds.forEach(cancelAnimationFrame)
-    }
-  }, [])
-
-  useEffect(() => {
-    return () => {
-      if (switchTimerRef.current !== null) {
-        window.clearTimeout(switchTimerRef.current)
-      }
-    }
-  }, [])
-
   const selectScenario = (id: string, focusTab = false) => {
     if (focusTab) {
       tabRefs.current[id]?.focus()
     }
-    if (id === activeScenarioId) return
-
-    if (prefersReducedMotion()) {
-      setActiveScenarioId(id)
-      return
-    }
-
-    if (switchTimerRef.current !== null) {
-      window.clearTimeout(switchTimerRef.current)
-    }
-    setIsSwitching(true)
-    switchTimerRef.current = window.setTimeout(() => {
-      setActiveScenarioId(id)
-      setIsSwitching(false)
-    }, 75)
+    setActiveScenarioId(id)
   }
 
   const handleTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
@@ -267,50 +408,69 @@ export function LandingPage() {
   }
 
   const handleSeeRefusal = () => {
-    selectScenario('F', false)
-    scenariosRef.current?.scrollIntoView({
-      behavior: prefersReducedMotion() ? 'auto' : 'smooth',
-    })
+    setActiveScenarioId('F')
+    scenariosRef.current?.scrollIntoView({ behavior: 'auto' })
   }
 
-  const baselineScenarios = SCENARIOS.filter((item) => item.group === 'baseline')
-  const advancedScenarios = SCENARIOS.filter((item) => item.group === 'advanced')
-
   return (
-    <div className="landing-root" ref={rootRef}>
-      <a className="skip-link" href="#main">
+    <div className="landing-root text-sm text-[#172033] antialiased">
+      <a
+        href="#main"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-md focus:bg-[#2563EB] focus:px-4 focus:py-2 focus:text-xs focus:font-semibold focus:text-white"
+      >
         Skip to main content
       </a>
 
-      <header className={`nav${isScrolled ? ' is-scrolled' : ''}`}>
-        <div className="container nav__inner">
-          <a className="brand" href="#top" aria-label="CHA-BAGAN OPS AI home">
+      {/* TOP NAVIGATION */}
+      <header className="sticky top-0 z-30 border-b border-[#E2E8F0] bg-white/95 backdrop-blur-sm">
+        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-4 px-4 md:px-8">
+          <a
+            href="#top"
+            className="flex items-center gap-2.5 text-sm font-semibold tracking-tight text-[#172033]"
+            aria-label="CHA-BAGAN OPS AI home"
+          >
             <BrandMark />
             <span>CHA-BAGAN OPS AI</span>
+            <span className="hidden rounded border border-[#E2E8F0] bg-[#F8FAFC] px-1.5 py-0.5 font-mono text-[11px] font-medium text-[#64748B] sm:inline">
+              SRE Control Plane
+            </span>
           </a>
 
-          <nav className="nav__links" aria-label="Primary">
+          <nav className="hidden items-center gap-1 lg:flex" aria-label="Primary">
             {NAV_LINKS.map((link) => (
-              <a key={link.href} className="nav__link" href={link.href}>
+              <a
+                key={link.href}
+                href={link.href}
+                className="rounded-md px-2.5 py-1.5 text-xs font-medium text-[#64748B] hover:bg-[#F8FAFC] hover:text-[#172033]"
+              >
                 {link.label}
               </a>
             ))}
           </nav>
 
-          <div className="nav__actions">
-            <a className="btn btn-primary btn-sm nav__cta-desktop" href="#/incidents">
-              Live demo
+          <div className="flex items-center gap-2">
+            <a
+              href="#/scorecard"
+              className="hidden rounded-md border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-medium text-[#172033] hover:bg-[#F8FAFC] sm:inline-flex"
+            >
+              Scorecard
+            </a>
+            <a
+              href="#/incidents"
+              className="inline-flex min-h-9 items-center rounded-md bg-[#2563EB] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#1D4ED8]"
+            >
+              Open Console →
             </a>
             <button
               ref={navToggleRef}
               type="button"
-              className="nav__toggle"
+              className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md border border-[#E2E8F0] bg-white text-[#172033] hover:bg-[#F8FAFC] lg:hidden"
               aria-expanded={menuOpen}
               aria-controls="mobile-menu"
               aria-label={menuOpen ? 'Close navigation menu' : 'Open navigation menu'}
               onClick={() => setMenuOpen((prev) => !prev)}
             >
-              <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
                 <path
                   d="M3 5.5H17M3 10H17M3 14.5H17"
                   stroke="currentColor"
@@ -322,108 +482,142 @@ export function LandingPage() {
           </div>
         </div>
 
-        <div className={`mobile-menu${menuOpen ? ' is-open' : ''}`} id="mobile-menu" hidden={!menuOpen}>
-          <nav className="mobile-menu__list" aria-label="Mobile">
-            {NAV_LINKS.map((link) => (
+        {menuOpen && (
+          <div id="mobile-menu" className="border-t border-[#E2E8F0] bg-white px-4 py-3 lg:hidden">
+            <nav className="grid grid-cols-2 gap-1" aria-label="Mobile">
+              {NAV_LINKS.map((link) => (
+                <a
+                  key={link.href}
+                  href={link.href}
+                  onClick={() => setMenuOpen(false)}
+                  className="flex min-h-11 items-center rounded-md px-3 text-sm font-medium text-[#172033] hover:bg-[#F8FAFC]"
+                >
+                  {link.label}
+                </a>
+              ))}
+            </nav>
+            <div className="mt-3 flex flex-col gap-2 border-t border-[#E2E8F0] pt-3 sm:hidden">
               <a
-                key={link.href}
-                className="mobile-menu__link"
-                href={link.href}
+                href="#/scorecard"
                 onClick={() => setMenuOpen(false)}
+                className="flex min-h-11 items-center justify-center rounded-md border border-[#E2E8F0] bg-white text-sm font-medium text-[#172033]"
               >
-                {link.label}
+                Scorecard
               </a>
-            ))}
-          </nav>
-          <a className="btn btn-primary" href="#/incidents" onClick={() => setMenuOpen(false)}>
-            Live demo
-          </a>
-        </div>
+            </div>
+          </div>
+        )}
       </header>
 
       <main id="main">
         {/* 1. HERO */}
-        <section className="section section--hero glow-bg" id="top" aria-labelledby="hero-title">
-          <div className="container">
-            <div className="hero__header">
-              <p className="label">AI Builders Hackathon 2026 · Metropolitan University, Sylhet</p>
-              <h1 className="display-1" id="hero-title">
-                The <span className="accent"><em>sardar</em></span> of your service mesh.
+        <section id="top" className="landing-section bg-[#F5F7FA] py-12 md:py-16" aria-labelledby="hero-title">
+          <div className="mx-auto max-w-6xl px-4 md:px-8">
+            <div className="max-w-3xl">
+              <div className="inline-flex items-center gap-2 rounded-full border border-[#E2E8F0] bg-white px-3 py-1 text-xs font-medium text-[#64748B]">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#2563EB]" aria-hidden="true" />
+                <span>AI Builders Hackathon 2026 · Metropolitan University, Sylhet</span>
+              </div>
+
+              <h1
+                id="hero-title"
+                className="mt-4 text-3xl font-semibold tracking-tight text-[#172033] sm:text-5xl sm:leading-[1.08]"
+              >
+                The <span className="text-[#2563EB]">sardar</span> of your service mesh.
               </h1>
-              <p className="lead">
-                In a Sylhet <em>cha bagan</em>, the sardar runs daily work while the owner makes
-                big calls. CHA-BAGAN OPS AI watches your mesh, checks if the SLO is burning, names
-                the exact config field, and waits when a human owns the outcome.
+
+              <p className="mt-4 max-w-2xl text-base leading-relaxed text-[#64748B]">
+                In a Sylhet <em className="not-italic font-medium text-[#172033]">cha bagan</em>, the sardar runs
+                daily work while the owner makes big calls. CHA-BAGAN OPS AI watches your mesh, checks if the
+                SLO is burning, names the exact config field, and waits when a human owns the outcome.
               </p>
-              <div className="actions-row">
-                <a className="btn btn-primary" href="#chain">
-                  See how it works
+
+              <div className="mt-6 flex flex-wrap items-center gap-3">
+                <a
+                  href="#/incidents"
+                  className="inline-flex min-h-11 items-center rounded-md bg-[#2563EB] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#1D4ED8]"
+                >
+                  Open Operator Console →
                 </a>
-                <a className="btn btn-ghost" href="#problem">
+                <a
+                  href="#scenarios"
+                  className="inline-flex min-h-11 items-center rounded-md border border-[#E2E8F0] bg-white px-4 py-2.5 text-sm font-medium text-[#172033] hover:bg-[#F8FAFC]"
+                >
+                  Inspect Scenarios A–R
+                </a>
+                <a
+                  href="#problem"
+                  className="inline-flex min-h-11 items-center px-2 text-sm font-medium text-[#64748B] hover:text-[#172033]"
+                >
                   Read the 02:01 story
                 </a>
               </div>
             </div>
 
-            <div className="telemetry reveal" aria-label="Live incident telemetry summary for Scenario A">
-              <div className="telemetry__head">
-                <div className="telemetry__status">
-                  <span className="dot dot--bad dot--live" aria-hidden="true" />
-                  <span>INCIDENT · LIVE · SEV-1</span>
+            {/* Live Scenario A Telemetry Card */}
+            <div
+              className="mt-10 overflow-hidden rounded-lg border border-[#E2E8F0] bg-white shadow-[0_1px_3px_rgba(15,23,42,0.05),0_8px_24px_rgba(15,23,42,0.04)]"
+              aria-label="Live incident telemetry summary for Scenario A"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] bg-[#F8FAFC] px-4 py-3">
+                <div className="flex items-center gap-2.5">
+                  <span className="inline-flex items-center gap-1.5 rounded border border-red-200 bg-red-50 px-2 py-0.5 text-xs font-semibold text-[#DC2626]">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#DC2626]" aria-hidden="true" />
+                    INCIDENT · SEV-1
+                  </span>
+                  <span className="font-mono text-xs font-medium text-[#172033]">
+                    Scenario A · Connection pool collapsed
+                  </span>
                 </div>
-                <span className="mono small">2026-12-03 02:05:00+06:00 (BST)</span>
+                <span className="font-mono text-xs text-[#64748B]">2026-12-03 02:05:00+06:00 (BST)</span>
               </div>
 
-              <div className="telemetry__body">
-                <div className="telemetry__metrics">
-                  <div className="metric-box">
-                    <span className="metric-box__label">User-visible SLI (gateway-edge)</span>
-                    <span className="metric-box__val">
-                      <span data-counter="85.8" data-decimals="1" data-suffix="%">
-                        85.8%
-                      </span>
-                    </span>
-                    <span className="metric-box__sub">SLO 99.9% (30d) · 25,740 / 30,000 ok</span>
+              <div className="grid grid-cols-1 gap-6 p-4 md:p-6 lg:grid-cols-12">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:col-span-7">
+                  <div className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] p-3.5">
+                    <p className="text-xs font-medium text-[#64748B]">User-visible SLI (gateway-edge)</p>
+                    <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[#172033]">85.8%</p>
+                    <p className="mt-1 font-mono text-[11px] text-[#64748B]">
+                      SLO 99.9% (30d) · 25,740 / 30,000 ok
+                    </p>
                   </div>
 
-                  <div className="metric-box">
-                    <span className="metric-box__label">Reported error rate</span>
-                    <span className="metric-box__val metric-box__val--bad">
-                      <span data-counter="14.2" data-decimals="1" data-suffix="%">
-                        14.2%
-                      </span>
-                    </span>
-                    <span className="metric-box__sub">4,260 × 503 UO on payments-api</span>
+                  <div className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] p-3.5">
+                    <p className="text-xs font-medium text-[#64748B]">Reported error rate</p>
+                    <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[#DC2626]">14.2%</p>
+                    <p className="mt-1 font-mono text-[11px] text-[#64748B]">
+                      4,260 × 503 UO on payments-api
+                    </p>
                   </div>
 
-                  <div className="metric-box">
-                    <span className="metric-box__label">Burn rate (5m window)</span>
-                    <span className="metric-box__val metric-box__val--lime">
-                      <span data-counter="142" data-decimals="0" data-suffix="×">
-                        142×
-                      </span>
-                    </span>
-                    <span className="metric-box__sub">Tier 1 PAGE ≥ 14.4× · 11.8× 1h</span>
+                  <div className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] p-3.5">
+                    <p className="text-xs font-medium text-[#64748B]">Burn rate (5m window)</p>
+                    <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[#2563EB]">142×</p>
+                    <p className="mt-1 font-mono text-[11px] text-[#64748B]">
+                      Tier 1 PAGE ≥ 14.4× · 11.8× 1h
+                    </p>
                   </div>
 
-                  <div className="metric-box">
-                    <span className="metric-box__label">Error budget left</span>
-                    <span className="metric-box__val">
-                      <span data-counter="98.36" data-decimals="2" data-suffix="%">
-                        98.36%
-                      </span>
-                    </span>
-                    <span className="metric-box__sub">1.64% spent in 5 min · ~7% in 22 min</span>
+                  <div className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] p-3.5">
+                    <p className="text-xs font-medium text-[#64748B]">Error budget left</p>
+                    <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[#172033]">98.36%</p>
+                    <p className="mt-1 font-mono text-[11px] text-[#64748B]">
+                      1.64% spent in 5 min · ~7% in 22 min
+                    </p>
                   </div>
                 </div>
 
-                <figure className="telemetry__chart">
-                  <figcaption className="telemetry__chart-head">
-                    <span className="mono small">Burn rate vs Tier 1 page threshold</span>
-                    <span className="chip chip--bad">PAGE 14.4× breached</span>
+                <figure className="flex flex-col justify-between rounded-md border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 lg:col-span-5">
+                  <figcaption className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-xs font-medium text-[#172033]">
+                      Burn rate vs Tier 1 page threshold
+                    </span>
+                    <span className="rounded border border-red-200 bg-red-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-[#DC2626]">
+                      PAGE 14.4× breached
+                    </span>
                   </figcaption>
                   <svg
-                    className="burn-svg"
+                    className="my-2 h-36 w-full"
                     viewBox="0 0 420 148"
                     role="img"
                     aria-label="Line chart showing burn rate staying near 1x until 02:01 BST, then rising sharply above the dashed 14.4x page threshold to 142x by 02:05 BST."
@@ -433,491 +627,337 @@ export function LandingPage() {
                       y1="96"
                       x2="408"
                       y2="96"
-                      stroke="var(--border-strong)"
+                      stroke="#CBD5E1"
                       strokeWidth="1"
                       strokeDasharray="5 5"
                     />
-                    <text
-                      x="14"
-                      y="88"
-                      fill="var(--muted)"
-                      fontFamily="JetBrains Mono, monospace"
-                      fontSize="11"
-                    >
+                    <text x="14" y="88" fill="#64748B" fontFamily="ui-monospace, monospace" fontSize="11">
                       PAGE 14.4×
                     </text>
                     <path
                       d="M12 132 L110 131 L185 130 L215 118 L255 72 L310 38 L402 18"
                       fill="none"
-                      stroke="var(--lime-400)"
-                      strokeWidth="2"
+                      stroke="#2563EB"
+                      strokeWidth="2.25"
                       strokeLinecap="round"
                       strokeLinejoin="round"
                     />
-                    <circle cx="215" cy="118" r="3.5" fill="var(--warn)" />
-                    <circle cx="402" cy="18" r="4.5" fill="var(--danger)" />
-                    <text
-                      x="222"
-                      y="124"
-                      fill="var(--muted)"
-                      fontFamily="JetBrains Mono, monospace"
-                      fontSize="10"
-                    >
+                    <circle cx="215" cy="118" r="4" fill="#D97706" />
+                    <circle cx="402" cy="18" r="4.5" fill="#DC2626" />
+                    <text x="222" y="124" fill="#64748B" fontFamily="ui-monospace, monospace" fontSize="10">
                       02:01 BST
                     </text>
-                    <text
-                      x="342"
-                      y="15"
-                      fill="var(--lime-400)"
-                      fontFamily="JetBrains Mono, monospace"
-                      fontSize="11"
-                    >
+                    <text x="342" y="15" fill="#DC2626" fontFamily="ui-monospace, monospace" fontSize="11" fontWeight="600">
                       142×
                     </text>
                   </svg>
-                  <div className="telemetry__chart-head">
-                    <span className="mono small">01:55 BST</span>
-                    <span className="mono small">02:01 BST (sync)</span>
-                    <span className="mono small">02:05 BST</span>
+                  <div className="flex items-center justify-between font-mono text-[11px] text-[#64748B]">
+                    <span>01:55 BST</span>
+                    <span>02:01 BST (sync)</span>
+                    <span>02:05 BST</span>
                   </div>
                 </figure>
               </div>
 
-              <div className="telemetry__attr">
-                <div className="telemetry__attr-main">
-                  <span className="mono">DestinationRule/ledger-service</span>
-                  <span className="mono small">maxConnections 200 → 20</span>
-                  <span className="mono small">http1MaxPendingRequests 1024 → 10</span>
-                  <span className="mono small">commit a41f9c2 · 02:01 BST</span>
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#E2E8F0] bg-[#FFFFFF] px-4 py-3">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-xs text-[#172033]">
+                  <span className="font-semibold">DestinationRule/ledger-service</span>
+                  <span className="text-[#64748B]">maxConnections 200 → 20</span>
+                  <span className="text-[#64748B]">http1MaxPendingRequests 1024 → 10</span>
+                  <span className="text-[#64748B]">commit a41f9c2</span>
                 </div>
-                <div className="telemetry__attr-chips">
-                  <span className="chip chip--lime">
-                    <span className="dot dot--ok" aria-hidden="true" />
-                    <span>R2 · attributed</span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono text-[11px] font-medium text-[#059669]">
+                    R2 · attributed
                   </span>
-                  <span className="chip chip--warn">
-                    <span className="dot dot--warn" aria-hidden="true" />
-                    <span>R4 · awaiting human</span>
+                  <span className="inline-flex items-center gap-1.5 rounded border border-amber-200 bg-amber-50 px-2 py-0.5 font-mono text-[11px] font-medium text-[#D97706]">
+                    R4 · awaiting human
                   </span>
                 </div>
               </div>
+            </div>
+
+            {/* Direct Workspace Entry Strip */}
+            <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              {WORKSPACE_ROUTES.map((route) => (
+                <a
+                  key={route.href}
+                  href={route.href}
+                  className="group flex items-center justify-between rounded-md border border-[#E2E8F0] bg-white px-4 py-3 hover:border-[#2563EB] hover:bg-[#F8FAFC]"
+                >
+                  <div>
+                    <p className="text-sm font-semibold text-[#172033] group-hover:text-[#2563EB]">
+                      {route.label}
+                    </p>
+                    <p className="mt-0.5 text-xs text-[#64748B]">{route.desc}</p>
+                  </div>
+                  <span className="font-mono text-xs text-[#64748B] group-hover:text-[#2563EB]" aria-hidden="true">
+                    →
+                  </span>
+                </a>
+              ))}
             </div>
           </div>
         </section>
 
         {/* 2. THE PROBLEM */}
-        <section className="section" id="problem" aria-labelledby="problem-title">
-          <div className="container">
-            <div className="section-head reveal">
-              <p className="label">01 — The problem</p>
-              <h2 className="display-2" id="problem-title">
+        <section id="problem" className="landing-section border-t border-[#E2E8F0] bg-white py-14 md:py-16" aria-labelledby="problem-title">
+          <div className="mx-auto max-w-6xl px-4 md:px-8">
+            <div className="max-w-2xl">
+              <SectionEyebrow>01 — The problem</SectionEyebrow>
+              <h2 id="problem-title" className="mt-2 text-2xl font-semibold tracking-tight text-[#172033] md:text-3xl">
                 A 02:01 commit lands. Four minutes later, you're paged.
               </h2>
-              <p className="lead">
-                You open the dashboard at 02:05 BST. It reports payments-api returning 503s at
-                14.2%. All six pods are Running and every probe is green. You restart it, then
-                scale to twelve. Nothing moves.
+              <p className="mt-3 text-sm leading-relaxed text-[#64748B] md:text-base">
+                You open the dashboard at 02:05 BST. It reports <code className="font-mono text-xs text-[#172033]">payments-api</code> returning
+                503s at 14.2%. All six pods are Running and every probe is green. You restart it, then scale to
+                twelve. Nothing moves.
               </p>
             </div>
 
-            <div className="problem-grid">
-              <ol className="timeline reveal">
-                <li className="timeline__item">
-                  <span className="timeline__dot timeline__dot--lime" aria-hidden="true" />
-                  <span className="timeline__time">02:01 BST — Commit a41f9c2 merges</span>
-                  <h3 className="h3">Pool for ledger-service drops 200 → 20</h3>
-                  <p className="body">
-                    A sync in <span className="mono">infra/mesh</span> drops{' '}
-                    <span className="mono">ledger-service</span>{' '}
-                    <span className="mono">maxConnections</span> from 200 to 20 and{' '}
-                    <span className="mono">http1MaxPendingRequests</span> from 1024 to 10.
-                  </p>
-                </li>
-
-                <li className="timeline__item">
-                  <span className="timeline__dot timeline__dot--bad" aria-hidden="true" />
-                  <span className="timeline__time timeline__time--bad">
-                    02:05 BST — Your pager fires
-                  </span>
-                  <h3 className="h3">503s at 14.2%, all 6 pods Running</h3>
-                  <p className="body">
-                    Prometheus reports <span className="mono">payments-api</span> at 14.2% errors
-                    over five minutes. Every readiness probe stays green on all six pods.
-                  </p>
-                </li>
-
-                <li className="timeline__item">
-                  <span className="timeline__dot timeline__dot--bad" aria-hidden="true" />
-                  <span className="timeline__time timeline__time--bad">
-                    02:05–02:27 BST — Two wrong fixes
-                  </span>
-                  <h3 className="h3">Restarted, then scaled to 12 replicas</h3>
-                  <p className="body">
-                    You restart <span className="mono">payments-api</span>, then scale it to 12
-                    replicas. The error rate holds steady while 22 minutes of budget vanish.
-                  </p>
-                </li>
-
-                <li className="timeline__item">
-                  <span className="timeline__dot timeline__dot--lime" aria-hidden="true" />
-                  <span className="timeline__time">Verdict</span>
-                  <h3 className="h3">You restarted the victim, not the cause.</h3>
-                  <p className="body">
-                    <span className="mono">payments-api</span> was healthy. Sidecars rejected
-                    connections to <span className="mono">ledger-service</span> with{' '}
-                    <span className="mono">upstream_cx_overflow</span> and{' '}
-                    <span className="mono">503 UO</span> from one edited YAML field.
-                  </p>
-                </li>
+            <div className="mt-10 grid grid-cols-1 gap-8 lg:grid-cols-12">
+              <ol className="space-y-4 lg:col-span-7">
+                {PROBLEM_TIMELINE.map((item) => (
+                  <li
+                    key={item.time}
+                    className="relative rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-4 pl-10"
+                  >
+                    <span
+                      className={`absolute left-4 top-5 h-2.5 w-2.5 rounded-full ${
+                        item.tone === 'critical' ? 'bg-[#DC2626]' : 'bg-[#2563EB]'
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <p
+                      className={`font-mono text-xs font-medium ${
+                        item.tone === 'critical' ? 'text-[#DC2626]' : 'text-[#2563EB]'
+                      }`}
+                    >
+                      {item.time}
+                    </p>
+                    <h3 className="mt-1 text-base font-semibold text-[#172033]">{item.title}</h3>
+                    <p className="mt-1 text-sm leading-relaxed text-[#64748B]">{item.body}</p>
+                  </li>
+                ))}
               </ol>
 
-              <aside className="card card--static reveal" aria-labelledby="missed-title">
-                <h3 className="h3" id="missed-title">
-                  What the dashboard missed
-                </h3>
-                <p className="small">
-                  Your team does not lack data. You lack a system that decides which signal is
-                  authoritative, which service broke, and whether acting is safe.
-                </p>
+              <aside
+                className="flex flex-col justify-between rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-5 lg:col-span-5"
+                aria-labelledby="missed-title"
+              >
+                <div>
+                  <h3 id="missed-title" className="text-base font-semibold text-[#172033]">
+                    What the dashboard missed
+                  </h3>
+                  <p className="mt-2 text-sm leading-relaxed text-[#64748B]">
+                    Your team does not lack data. You lack a system that decides which signal is
+                    authoritative, which service broke, and whether acting is safe.
+                  </p>
 
-                <div className="stat-trio">
-                  <div>
-                    <span className="stat-trio__val">22 min</span>
-                    <span className="stat-trio__lbl">wasted (~7% budget)</span>
-                  </div>
-                  <div>
-                    <span className="stat-trio__val">1 field</span>
-                    <span className="stat-trio__lbl">in infra/mesh YAML</span>
-                  </div>
-                  <div>
-                    <span className="stat-trio__val">4 min</span>
-                    <span className="stat-trio__lbl">commit to 503 onset</span>
+                  <div className="mt-5 grid grid-cols-3 gap-3">
+                    <div className="rounded-md border border-[#E2E8F0] bg-white p-3">
+                      <p className="font-mono text-lg font-semibold text-[#172033]">22 min</p>
+                      <p className="mt-0.5 text-[11px] text-[#64748B]">wasted (~7% budget)</p>
+                    </div>
+                    <div className="rounded-md border border-[#E2E8F0] bg-white p-3">
+                      <p className="font-mono text-lg font-semibold text-[#172033]">1 field</p>
+                      <p className="mt-0.5 text-[11px] text-[#64748B]">in infra/mesh YAML</p>
+                    </div>
+                    <div className="rounded-md border border-[#E2E8F0] bg-white p-3">
+                      <p className="font-mono text-lg font-semibold text-[#172033]">4 min</p>
+                      <p className="mt-0.5 text-[11px] text-[#64748B]">commit to 503 onset</p>
+                    </div>
                   </div>
                 </div>
 
-                <dl className="kv-list">
-                  <div className="kv-row">
-                    <dt>Prometheus</dt>
-                    <dd>payments-api 14.2% (5m)</dd>
-                  </div>
-                  <div className="kv-row">
-                    <dt>Loki</dt>
-                    <dd>unstructured proxy JSON</dd>
-                  </div>
-                  <div className="kv-row">
-                    <dt>OpenTelemetry</dt>
-                    <dd>503 on ledger client span</dd>
-                  </div>
-                  <div className="kv-row">
-                    <dt>Envoy mesh</dt>
-                    <dd>upstream_cx_overflow · UO</dd>
-                  </div>
+                <dl className="mt-6 divide-y divide-[#E2E8F0] rounded-md border border-[#E2E8F0] bg-white">
+                  {MISSED_TELEMETRY.map((row) => (
+                    <div key={row.source} className="flex items-center justify-between gap-4 px-3.5 py-2.5 text-xs">
+                      <dt className="font-medium text-[#64748B]">{row.source}</dt>
+                      <dd className="font-mono text-[#172033]">{row.reading}</dd>
+                    </div>
+                  ))}
                 </dl>
               </aside>
             </div>
           </div>
         </section>
 
-        {/* 3. THE CHAIN */}
-        <section className="section band" id="chain" aria-labelledby="chain-title">
-          <div className="container">
-            <div className="section-head reveal">
-              <p className="label">02 — The chain</p>
-              <h2 className="display-2" id="chain-title">
+        {/* 3. THE PIPELINE */}
+        <section id="chain" className="landing-section border-t border-[#E2E8F0] bg-[#F5F7FA] py-14 md:py-16" aria-labelledby="chain-title">
+          <div className="mx-auto max-w-6xl px-4 md:px-8">
+            <div className="max-w-2xl">
+              <SectionEyebrow>02 — The pipeline</SectionEyebrow>
+              <h2 id="chain-title" className="mt-2 text-2xl font-semibold tracking-tight text-[#172033] md:text-3xl">
                 Eight steps from raw telemetry to verified recovery.
               </h2>
-              <p className="lead">
-                Every incident runs through eight typed pipeline stages. Any stage can stop early
-                and tell you why instead of guessing a fix.
+              <p className="mt-3 text-sm leading-relaxed text-[#64748B] md:text-base">
+                Every incident runs through eight typed pipeline stages. Any stage can stop early and tell
+                you why instead of guessing a fix.
               </p>
             </div>
 
-            <div className="stage-grid">
-              <article className="card stage-card reveal">
-                <span className="stage-card__num">01</span>
-                <h3 className="h3">Collect</h3>
-                <p className="small">
-                  Ingest metrics, logs and traces through one OpenTelemetry Collector with tail
-                  sampling that keeps every error trace.
-                </p>
-                <div className="card__foot">
-                  <span className="chip">R7</span>
-                </div>
-              </article>
-
-              <article className="card stage-card reveal">
-                <span className="stage-card__num">02</span>
-                <h3 className="h3">Observe</h3>
-                <p className="small">
-                  Evaluate 72 hours of 1-minute counters across four burn tiers, latency SLIs and
-                  per-merchant SLIs with visible exclusions.
-                </p>
-                <div className="card__foot">
-                  <span className="chip">R1</span>
-                  <span className="chip">R8</span>
-                </div>
-              </article>
-
-              <article className="card stage-card reveal">
-                <span className="stage-card__num">03</span>
-                <h3 className="h3">Correlate</h3>
-                <p className="small">
-                  Query PromQL, LogQL and TraceQL, join spans by trace_id and exemplars, and report
-                  every missing link as a gap.
-                </p>
-                <div className="card__foot">
-                  <span className="chip">R9</span>
-                </div>
-              </article>
-
-              <article className="card stage-card card--lime reveal">
-                <span className="stage-card__num">04</span>
-                <h3 className="h3">Attribute</h3>
-                <p className="small">
-                  Classify 5xx and 429 failures by response_flags and reporter across four change
-                  sources, ranked by mechanism over recency.
-                </p>
-                <div className="card__foot">
-                  <span className="chip">R2</span>
-                  <span className="chip">R10</span>
-                </div>
-              </article>
-
-              <article className="card stage-card reveal">
-                <span className="stage-card__num">05</span>
-                <h3 className="h3">Decide</h3>
-                <p className="small">
-                  Measure real blast radius, separate internal retries from user errors, set
-                  severity, and build a safety-tagged recovery ladder.
-                </p>
-                <div className="card__foot">
-                  <span className="chip">R3</span>
-                  <span className="chip">R4</span>
-                </div>
-              </article>
-
-              <article className="card stage-card reveal">
-                <span className="stage-card__num">06</span>
-                <h3 className="h3">Remediate</h3>
-                <p className="small">
-                  Run fixes as a Git Saga: safety chain, revert PR, human approval and CI, sync
-                  check, and reverse compensations.
-                </p>
-                <div className="card__foot">
-                  <span className="chip">R11</span>
-                </div>
-              </article>
-
-              <article className="card stage-card reveal">
-                <span className="stage-card__num">07</span>
-                <h3 className="h3">Verify</h3>
-                <p className="small">
-                  Track cause removed and symptom resolved separately with a hold window so
-                  metastable retry storms never close prematurely.
-                </p>
-                <div className="card__foot">
-                  <span className="chip">R12</span>
-                </div>
-              </article>
-
-              <article className="card stage-card reveal">
-                <span className="stage-card__num">08</span>
-                <h3 className="h3">Learn</h3>
-                <p className="small">
-                  Score attribution precision and abstentions, draft a post-incident timeline, and
-                  feed your past corrections into future incidents.
-                </p>
-                <div className="card__foot">
-                  <span className="chip">R14</span>
-                </div>
-              </article>
+            <div className="mt-8 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              {PIPELINE_STAGES.map((stage) => (
+                <article
+                  key={stage.num}
+                  className={`flex flex-col justify-between rounded-lg border bg-white p-4 ${
+                    stage.highlight ? 'border-[#2563EB] ring-1 ring-[#2563EB]/20' : 'border-[#E2E8F0]'
+                  }`}
+                >
+                  <div>
+                    <div className="flex items-center justify-between">
+                      <span className="font-mono text-xs font-semibold text-[#2563EB]">{stage.num}</span>
+                      <div className="flex gap-1">
+                        {stage.reqs.map((req) => (
+                          <span
+                            key={req}
+                            className="rounded border border-[#E2E8F0] bg-[#F8FAFC] px-1.5 py-0.5 font-mono text-[11px] font-medium text-[#64748B]"
+                          >
+                            {req}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                    <h3 className="mt-3 text-base font-semibold text-[#172033]">{stage.title}</h3>
+                    <p className="mt-1.5 text-xs leading-relaxed text-[#64748B]">{stage.desc}</p>
+                  </div>
+                </article>
+              ))}
             </div>
           </div>
         </section>
 
         {/* 4. THREE DECISIONS */}
-        <section className="section" id="decisions" aria-labelledby="decisions-title">
-          <div className="container">
-            <div className="section-head reveal">
-              <p className="label">03 — Three decisions</p>
-              <h2 className="display-2" id="decisions-title">
+        <section id="decisions" className="landing-section border-t border-[#E2E8F0] bg-white py-14 md:py-16" aria-labelledby="decisions-title">
+          <div className="mx-auto max-w-6xl px-4 md:px-8">
+            <div className="max-w-2xl">
+              <SectionEyebrow>03 — Three decisions</SectionEyebrow>
+              <h2 id="decisions-title" className="mt-2 text-2xl font-semibold tracking-tight text-[#172033] md:text-3xl">
                 Three calls you make before touching a single pod.
               </h2>
-              <p className="lead">
+              <p className="mt-3 text-sm leading-relaxed text-[#64748B] md:text-base">
                 Dashboards show one error rate. Your on-call team has to split that number into two
                 readings before anyone restarts or reverts anything.
               </p>
             </div>
 
-            <div className="decisions-list">
-              <article className="decision-panel reveal">
-                <div className="decision-panel__head">
-                  <h3 className="h3">D1 · Is the SLO actually burning?</h3>
-                  <span className="chip">Observe · R1, R8</span>
-                </div>
-                <div className="decision-panel__split">
-                  <div className="decision-col decision-col--naive">
-                    <span className="decision-tag decision-tag--bad">The naive reading</span>
-                    <p className="body">
-                      The 5-minute panel reads 14.2% errors. Wake the on-call engineer immediately.
-                    </p>
-                    <p className="mono small">raw: 4,260 / 30,000 = 14.2% · single 5m window</p>
+            <div className="mt-8 space-y-4">
+              {DECISIONS.map((d) => (
+                <article key={d.id} className="overflow-hidden rounded-lg border border-[#E2E8F0] bg-white">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] bg-[#F8FAFC] px-4 py-3">
+                    <h3 className="text-sm font-semibold text-[#172033]">{d.title}</h3>
+                    <span className="rounded border border-[#E2E8F0] bg-white px-2 py-0.5 font-mono text-[11px] font-medium text-[#64748B]">
+                      {d.tag}
+                    </span>
                   </div>
-                  <div className="decision-col decision-col--honest">
-                    <span className="decision-tag decision-tag--lime">The honest reading</span>
-                    <p className="body">
-                      Canary traffic is excluded at <span className="mono">gateway-edge</span>,
-                      leaving 0.07% stable errors (0.7× burn inside 99.9%). Two burn windows filter
-                      short spikes.
-                    </p>
-                    <p className="mono small">0.136 × 1.0 + 0.864 × 0.007 = 0.142 · edge burn 0.7×</p>
+                  <div className="grid grid-cols-1 divide-y divide-[#E2E8F0] md:grid-cols-2 md:divide-x md:divide-y-0">
+                    <div className="bg-red-50/40 p-4">
+                      <span className="inline-block rounded border border-red-200 bg-red-50 px-2 py-0.5 text-[11px] font-semibold text-[#DC2626]">
+                        The naive reading
+                      </span>
+                      <p className="mt-2 text-sm text-[#172033]">{d.naiveText}</p>
+                      <p className="mt-2 font-mono text-xs text-[#64748B]">{d.naiveMeta}</p>
+                    </div>
+                    <div className="bg-emerald-50/40 p-4">
+                      <span className="inline-block rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-[#059669]">
+                        The honest reading
+                      </span>
+                      <p className="mt-2 text-sm text-[#172033]">{d.honestText}</p>
+                      <p className="mt-2 font-mono text-xs text-[#64748B]">{d.honestMeta}</p>
+                    </div>
                   </div>
-                </div>
-              </article>
-
-              <article className="decision-panel reveal">
-                <div className="decision-panel__head">
-                  <h3 className="h3">D2 · Is the failing service broken?</h3>
-                  <span className="chip">Attribute · R2, R10</span>
-                </div>
-                <div className="decision-panel__split">
-                  <div className="decision-col decision-col--naive">
-                    <span className="decision-tag decision-tag--bad">The naive reading</span>
-                    <p className="body">
-                      <span className="mono">payments-api</span> is returning 503s, so restart or
-                      scale <span className="mono">payments-api</span> right now.
-                    </p>
-                    <p className="mono small">caller span status: 503 · pods 6/6 Running</p>
-                  </div>
-                  <div className="decision-col decision-col--honest">
-                    <span className="decision-tag decision-tag--lime">The honest reading</span>
-                    <p className="body">
-                      <span className="mono">payments-api</span> is healthy. Flag{' '}
-                      <span className="mono">UO</span> and{' '}
-                      <span className="mono">upstream_cx_overflow</span> point to{' '}
-                      <span className="mono">DestinationRule/ledger-service</span>. Naming a
-                      service alone is never a cause.
-                    </p>
-                    <p className="mono small">object + field + previous → current + commit a41f9c2</p>
-                  </div>
-                </div>
-              </article>
-
-              <article className="decision-panel reveal">
-                <div className="decision-panel__head">
-                  <h3 className="h3">D3 · Auto-fix or human owns it?</h3>
-                  <span className="chip">Decide · R4, R11</span>
-                </div>
-                <div className="decision-panel__split">
-                  <div className="decision-col decision-col--naive">
-                    <span className="decision-tag decision-tag--bad">The naive reading</span>
-                    <p className="body">
-                      The old YAML value sits in Git. Auto-revert the pool limit now.
-                    </p>
-                    <p className="mono small">out-of-band patch → self-heal reverts in 30s</p>
-                  </div>
-                  <div className="decision-col decision-col--honest">
-                    <span className="decision-tag decision-tag--lime">The honest reading</span>
-                    <p className="body">
-                      A limit of 20 may be a human emergency fix, or Argo CD self-heal will revert
-                      in 30s. The platform proposes and waits.
-                    </p>
-                    <p className="mono small">human &lt; 30 min or self-heal active → 409 ESCALATED</p>
-                  </div>
-                </div>
-              </article>
+                </article>
+              ))}
             </div>
           </div>
         </section>
 
         {/* 5. THE AGENT */}
-        <section className="section band" id="ai" aria-labelledby="ai-title">
-          <div className="container">
-            <div className="section-head reveal">
-              <p className="label">04 — The agent</p>
-              <h2 className="display-2" id="ai-title">
+        <section id="ai" className="landing-section border-t border-[#E2E8F0] bg-[#F5F7FA] py-14 md:py-16" aria-labelledby="ai-title">
+          <div className="mx-auto max-w-6xl px-4 md:px-8">
+            <div className="max-w-2xl">
+              <SectionEyebrow>04 — The agent</SectionEyebrow>
+              <h2 id="ai-title" className="mt-2 text-2xl font-semibold tracking-tight text-[#172033] md:text-3xl">
                 AI reads the messy evidence. Deterministic code makes the rules.
               </h2>
-              <p className="lead">
+              <p className="mt-3 text-sm leading-relaxed text-[#64748B] md:text-base">
                 The model handles four ambiguous reading tasks behind the{' '}
-                <span className="mono">Reasoning</span> port. It never calculates burn rates, never
-                overrides safety gates, and works inside L0–L3 autonomy.
+                <code className="font-mono text-xs text-[#172033]">Reasoning</code> port. It never calculates burn
+                rates, never overrides safety gates, and works inside L0–L3 autonomy.
               </p>
             </div>
 
-            <div className="grid-2">
-              <article className="card reveal">
-                <span className="mono accent">01 · Unstructured logs</span>
-                <h3 className="h3">Decode unstructured proxy JSON logs</h3>
-                <p className="small">
-                  Reads proxy log lines and <span className="mono">RESPONSE_FLAGS</span> to separate
-                  connection-pool overflow (<span className="mono">UO</span>), host ejection (
-                  <span className="mono">UH</span>), deadline (<span className="mono">UT</span>),
-                  and rate-limit shedding (<span className="mono">RL</span>).
-                </p>
-              </article>
-
-              <article className="card reveal">
-                <span className="mono accent">02 · Diff &amp; commit intent</span>
-                <h3 className="h3">Check whether a commit was intentional</h3>
-                <p className="small">
-                  Reads the diff, commit message, author and timing together so it never mistakes a
-                  deliberate <span className="mono">EMERGENCY-</span> mitigation for a typo.
-                </p>
-              </article>
-
-              <article className="card reveal">
-                <span className="mono accent">03 · Dependency graph</span>
-                <h3 className="h3">Separate lookalike service names by path</h3>
-                <p className="small">
-                  Traces the dependency graph so <span className="mono">fx-rates-service</span> on
-                  your edge path is never confused with{' '}
-                  <span className="mono">fx-rates-cache</span> behind an internal consumer.
-                </p>
-              </article>
-
-              <article className="card reveal">
-                <span className="mono accent">04 · Calibrated narrative</span>
-                <h3 className="h3">Say "I don't know" with missing gaps</h3>
-                <p className="small">
-                  Writes plain-English explanations listing what is confirmed, what is inferred, and
-                  which telemetry gaps forced <span className="mono">NEEDS_REVIEW</span>.
-                </p>
-              </article>
+            <div className="mt-8 grid grid-cols-1 gap-4 md:grid-cols-2">
+              {AGENT_TASKS.map((task) => (
+                <article key={task.num} className="rounded-lg border border-[#E2E8F0] bg-white p-5">
+                  <span className="font-mono text-xs font-semibold text-[#2563EB]">{task.num}</span>
+                  <h3 className="mt-2 text-base font-semibold text-[#172033]">{task.title}</h3>
+                  <p className="mt-1.5 text-sm leading-relaxed text-[#64748B]">{task.desc}</p>
+                </article>
+              ))}
             </div>
 
-            <div className="agent-block reveal">
-              <div className="agent-block__head">
+            {/* R15 Bounded Agent Loop Interactive */}
+            <div className="mt-6 rounded-lg border border-[#E2E8F0] bg-white p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <p className="label">R15 · Bounded agent loop</p>
-                  <h3 className="h3">A bounded agent, not a chatbot</h3>
+                  <p className="font-mono text-xs font-semibold uppercase tracking-wider text-[#2563EB]">
+                    R15 · Bounded agent loop
+                  </p>
+                  <h3 className="mt-1 text-base font-semibold text-[#172033]">
+                    A bounded agent, not a chatbot
+                  </h3>
                 </div>
-                <span className="chip chip--lime">Active: {activeLevelObj.tag}</span>
+                <span className="rounded border border-blue-200 bg-blue-50 px-2.5 py-1 font-mono text-xs font-semibold text-[#2563EB]">
+                  Active: {activeLevelObj.tag}
+                </span>
               </div>
 
-              <div className="levels-list" role="group" aria-label="Agent autonomy levels L0 to L3">
+              <div
+                className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4"
+                role="group"
+                aria-label="Agent autonomy levels L0 to L3"
+              >
                 {AUTONOMY_LEVELS.map((lvl) => {
                   const isActive = lvl.key === activeLevel
                   return (
                     <button
                       key={lvl.key}
                       type="button"
-                      className={`level${isActive ? ' level--active' : ''}`}
                       aria-pressed={isActive}
                       onClick={() => setActiveLevel(lvl.key)}
+                      className={`flex flex-col justify-between rounded-md border p-3.5 text-left ${
+                        isActive
+                          ? 'border-[#2563EB] bg-blue-50/50 ring-1 ring-[#2563EB]/25'
+                          : 'border-[#E2E8F0] bg-[#F8FAFC] hover:border-slate-300'
+                      }`}
                     >
-                      <span className="level__tag">{lvl.tag}</span>
-                      <span className="level__desc">{lvl.desc}</span>
-                      <span className="level__default">{lvl.defaultFor}</span>
+                      <div>
+                        <span
+                          className={`font-mono text-xs font-semibold ${
+                            isActive ? 'text-[#2563EB]' : 'text-[#172033]'
+                          }`}
+                        >
+                          {lvl.tag}
+                        </span>
+                        <p className="mt-1.5 text-xs leading-relaxed text-[#64748B]">{lvl.desc}</p>
+                      </div>
+                      <p className="mt-3 font-mono text-[11px] font-medium text-[#172033]">
+                        {lvl.defaultFor}
+                      </p>
                     </button>
                   )
                 })}
               </div>
 
-              <div className="tools-row" aria-label="Allowlisted typed tools">
-                <span className="mono small">Typed tools only:</span>
+              <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-[#E2E8F0] pt-4" aria-label="Allowlisted typed tools">
+                <span className="font-mono text-xs font-medium text-[#64748B]">Typed tools only:</span>
                 {TYPED_TOOLS.map((tool) => (
-                  <span key={tool} className="chip">
+                  <span
+                    key={tool}
+                    className="rounded border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-0.5 font-mono text-xs text-[#172033]"
+                  >
                     {tool}
                   </span>
                 ))}
@@ -927,155 +967,95 @@ export function LandingPage() {
         </section>
 
         {/* 6. GUARDRAILS */}
-        <section className="section" id="guardrails" aria-labelledby="guardrails-title">
-          <div className="container">
-            <div className="section-head reveal">
-              <p className="label">05 — Guardrails</p>
-              <h2 className="display-2" id="guardrails-title">
-                The platform proposes. The human decides.
-              </h2>
-              <p className="lead">
-                No bot should silently undo your teammate's hotfix or fight your GitOps controller.
-                Unsafe actions stop with HTTP 409 and keep the incident state intact.
-              </p>
+        <section id="guardrails" className="landing-section border-t border-[#E2E8F0] bg-white py-14 md:py-16" aria-labelledby="guardrails-title">
+          <div className="mx-auto max-w-6xl px-4 md:px-8">
+            <div className="flex flex-wrap items-end justify-between gap-4">
+              <div className="max-w-2xl">
+                <SectionEyebrow>05 — Guardrails</SectionEyebrow>
+                <h2 id="guardrails-title" className="mt-2 text-2xl font-semibold tracking-tight text-[#172033] md:text-3xl">
+                  The platform proposes. The human decides.
+                </h2>
+                <p className="mt-3 text-sm leading-relaxed text-[#64748B] md:text-base">
+                  No bot should silently undo your teammate's hotfix or fight your GitOps controller.
+                  Unsafe actions stop with HTTP 409 and keep the incident state intact.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleSeeRefusal}
+                className="inline-flex min-h-10 items-center rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2 text-xs font-semibold text-[#172033] hover:border-[#2563EB] hover:text-[#2563EB]"
+              >
+                Jump to Scenario F refusal →
+              </button>
             </div>
 
-            <div className="refusal-grid">
-              <div className="refusal-card reveal">
-                <RefusalCross />
-                <div>
-                  <h3 className="h3">Recent human change</h3>
-                  <p className="small">
-                    Any target edited within 30 minutes by an identified human principal stops with
-                    author, age and <span className="mono">HUMAN_CHANGE_RECENT</span>.
-                  </p>
+            <div className="mt-8 grid grid-cols-1 gap-4 md:grid-cols-2">
+              {REFUSAL_CASES.map((item) => (
+                <div key={item.title} className="flex items-start gap-3 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-4">
+                  <span
+                    className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded border border-red-200 bg-red-50 font-mono text-xs font-bold text-[#DC2626]"
+                    aria-hidden="true"
+                  >
+                    ×
+                  </span>
+                  <div>
+                    <h3 className="text-sm font-semibold text-[#172033]">{item.title}</h3>
+                    <p className="mt-1 text-xs leading-relaxed text-[#64748B]">{item.desc}</p>
+                  </div>
                 </div>
-              </div>
-
-              <div className="refusal-card reveal">
-                <RefusalCross />
-                <div>
-                  <h3 className="h3">Declared emergency pattern</h3>
-                  <p className="small">
-                    Commits matching <span className="mono">EMERGENCY-</span> are treated as
-                    deliberate mitigations and never auto-reverted while you stabilize traffic.
-                  </p>
-                </div>
-              </div>
-
-              <div className="refusal-card reveal">
-                <RefusalCross />
-                <div>
-                  <h3 className="h3">Self-healing controller conflict</h3>
-                  <p className="small">
-                    When Argo CD or Flux self-heal owns the path and reverts edits in 30s, the
-                    platform refuses and escalates.
-                  </p>
-                </div>
-              </div>
-
-              <div className="refusal-card reveal">
-                <RefusalCross />
-                <div>
-                  <h3 className="h3">Irreversible cluster actions</h3>
-                  <p className="small">
-                    Namespace deletion, forced rollout restarts, and credential revocation always
-                    stay blocked until a named human approves.
-                  </p>
-                </div>
-              </div>
+              ))}
             </div>
 
-            <button type="button" className="btn btn-primary" onClick={handleSeeRefusal}>
-              See a refusal happen
-            </button>
-          </div>
-        </section>
-
-        {/* 6b. GUARDRAIL LAYERS */}
-        <section className="section band" id="guardrail-layers" aria-labelledby="layers-title">
-          <div className="container">
-            <div className="section-head reveal">
-              <p className="label">05 — Guardrails · five layers</p>
-              <h2 className="display-2" id="layers-title">
-                Guardrails are code outside the model. Prompts are not guardrails.
-              </h2>
-              <p className="lead">
-                Five code boundaries wrap the agent loop so malformed JSON, invented trace IDs,
-                prompt injections and infinite loops fail safely outside the LLM.
-              </p>
-            </div>
-
-            <div className="layers-grid">
-              <article className="layer reveal">
-                <span className="layer__tag">INPUT</span>
-                <h3 className="h3">Untrusted text</h3>
-                <p className="small">
-                  Logs, commit messages, PR bodies and spans stay data. Injected commands are
-                  flagged as evidence and never followed.
+            {/* 5 Guardrail Layers */}
+            <div className="mt-10 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-5">
+              <div className="max-w-2xl">
+                <p className="font-mono text-xs font-semibold uppercase tracking-wider text-[#9333EA]">
+                  Five guardrail layers · Code outside the model
                 </p>
-              </article>
-
-              <article className="layer reveal">
-                <span className="layer__tag">TOOL</span>
-                <h3 className="h3">Allowlist and schema</h3>
-                <p className="small">
-                  Only typed read and PR tools run, each validated by JSON schema with dry-run and
-                  idempotency keys. Zero shell writes.
-                </p>
-              </article>
-
-              <article className="layer reveal">
-                <span className="layer__tag">OUTPUT</span>
-                <h3 className="h3">Verified evidence IDs</h3>
-                <p className="small">
-                  Outputs must match JSON schema. Invented metric or span IDs and made-up confidence
-                  numbers are rejected immediately.
-                </p>
-              </article>
-
-              <article className="layer reveal">
-                <span className="layer__tag">POLICY</span>
-                <h3 className="h3">Eight-guard safety chain</h3>
-                <p className="small">
-                  Code guards run before any write. The model can never override a refusal or raise
-                  its own autonomy level.
-                </p>
-              </article>
-
-              <article className="layer reveal">
-                <span className="layer__tag">BUDGET</span>
-                <h3 className="h3">Step and loop caps</h3>
-                <p className="small">
-                  Hard caps limit steps, tool calls, tokens and wall-clock time. Repeated plans
-                  trigger loop shutdown and human escalation.
-                </p>
-              </article>
+                <h3 className="mt-1 text-base font-semibold text-[#172033]">
+                  Prompts are not guardrails. Five code boundaries wrap the agent loop.
+                </h3>
+              </div>
+              <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+                {GUARDRAIL_LAYERS.map((layer) => (
+                  <article key={layer.tag} className="rounded-md border border-[#E2E8F0] bg-white p-3.5">
+                    <span className="rounded border border-purple-200 bg-purple-50 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-[#9333EA]">
+                      {layer.tag}
+                    </span>
+                    <h4 className="mt-2 text-sm font-semibold text-[#172033]">{layer.title}</h4>
+                    <p className="mt-1 text-xs leading-relaxed text-[#64748B]">{layer.desc}</p>
+                  </article>
+                ))}
+              </div>
             </div>
           </div>
         </section>
 
         {/* 7. SCENARIOS A-R */}
-        <section className="section" id="scenarios" ref={scenariosRef} aria-labelledby="scenarios-title">
-          <div className="container">
-            <div className="section-head reveal">
-              <p className="label">06 — Scenarios</p>
-              <h2 className="display-2" id="scenarios-title">
+        <section
+          id="scenarios"
+          ref={scenariosRef}
+          className="landing-section border-t border-[#E2E8F0] bg-[#F5F7FA] py-14 md:py-16"
+          aria-labelledby="scenarios-title"
+        >
+          <div className="mx-auto max-w-6xl px-4 md:px-8">
+            <div className="max-w-2xl">
+              <SectionEyebrow>06 — Scenarios A–R</SectionEyebrow>
+              <h2 id="scenarios-title" className="mt-2 text-2xl font-semibold tracking-tight text-[#172033] md:text-3xl">
                 Eighteen ways the mesh breaks. Pick one to inspect.
               </h2>
-              <p className="lead">
-                Select any letter from A to R below. Baseline cases A–H run on 2026-12-03
-                02:00–02:05 BST at 100 req/s; I–R test blind spots, storms, injections and faulty
-                models.
+              <p className="mt-3 text-sm leading-relaxed text-[#64748B] md:text-base">
+                Baseline cases A–H run on 2026-12-03 02:00–02:05 BST at 100 req/s; I–R test blind spots,
+                storms, injections and faulty models.
               </p>
             </div>
 
-            <div className="scenarios-controls reveal">
-              <div className="tab-group">
-                <span className="tab-group__label">
-                  Baseline set · Part I (2026-12-03 02:00–02:05 BST · 100 req/s)
+            <div className="mt-8 grid grid-cols-1 gap-4 md:grid-cols-2">
+              <div className="rounded-lg border border-[#E2E8F0] bg-white p-4">
+                <span className="block font-mono text-xs font-medium text-[#64748B]">
+                  Baseline set · Part I (A–H)
                 </span>
-                <div className="tab-list" role="tablist" aria-label="Baseline scenarios A through H">
+                <div className="mt-2.5 flex flex-wrap gap-1.5" role="tablist" aria-label="Baseline scenarios A through H">
                   {baselineScenarios.map((scenario) => {
                     const index = SCENARIOS.findIndex((s) => s.id === scenario.id)
                     const selected = scenario.id === activeScenarioId
@@ -1087,7 +1067,6 @@ export function LandingPage() {
                         }}
                         type="button"
                         id={`tab-${scenario.id}`}
-                        className={`tab${selected ? ' tab--active' : ''}`}
                         role="tab"
                         aria-selected={selected}
                         aria-controls="scenario-panel"
@@ -1095,6 +1074,11 @@ export function LandingPage() {
                         tabIndex={selected ? 0 : -1}
                         onClick={() => selectScenario(scenario.id)}
                         onKeyDown={(e) => handleTabKeyDown(e, index)}
+                        className={`min-h-9 min-w-9 rounded-md border px-2.5 font-mono text-xs font-semibold ${
+                          selected
+                            ? 'border-[#2563EB] bg-[#2563EB] text-white'
+                            : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#172033] hover:border-slate-300'
+                        }`}
                       >
                         {scenario.id}
                       </button>
@@ -1103,9 +1087,11 @@ export function LandingPage() {
                 </div>
               </div>
 
-              <div className="tab-group">
-                <span className="tab-group__label">Advanced set · Part II</span>
-                <div className="tab-list" role="tablist" aria-label="Advanced scenarios I through R">
+              <div className="rounded-lg border border-[#E2E8F0] bg-white p-4">
+                <span className="block font-mono text-xs font-medium text-[#64748B]">
+                  Advanced set · Part II (I–R)
+                </span>
+                <div className="mt-2.5 flex flex-wrap gap-1.5" role="tablist" aria-label="Advanced scenarios I through R">
                   {advancedScenarios.map((scenario) => {
                     const index = SCENARIOS.findIndex((s) => s.id === scenario.id)
                     const selected = scenario.id === activeScenarioId
@@ -1117,7 +1103,6 @@ export function LandingPage() {
                         }}
                         type="button"
                         id={`tab-${scenario.id}`}
-                        className={`tab${selected ? ' tab--active' : ''}`}
                         role="tab"
                         aria-selected={selected}
                         aria-controls="scenario-panel"
@@ -1125,6 +1110,11 @@ export function LandingPage() {
                         tabIndex={selected ? 0 : -1}
                         onClick={() => selectScenario(scenario.id)}
                         onKeyDown={(e) => handleTabKeyDown(e, index)}
+                        className={`min-h-9 min-w-9 rounded-md border px-2.5 font-mono text-xs font-semibold ${
+                          selected
+                            ? 'border-[#2563EB] bg-[#2563EB] text-white'
+                            : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#172033] hover:border-slate-300'
+                        }`}
                       >
                         {scenario.id}
                       </button>
@@ -1134,36 +1124,50 @@ export function LandingPage() {
               </div>
             </div>
 
+            {/* Scenario Inspector Panel */}
             <div
-              className={`scenario-panel reveal${isSwitching ? ' is-switching' : ''}`}
               id="scenario-panel"
               role="tabpanel"
               aria-live="polite"
               aria-labelledby={`tab-${activeScenario.id}`}
+              className="mt-4 grid grid-cols-1 overflow-hidden rounded-lg border border-[#E2E8F0] bg-white lg:grid-cols-12"
             >
-              <div className="scenario-panel__left">
-                <div className="telemetry__attr-chips">
-                  <span className="chip chip--lime">
-                    Scenario {activeScenario.id} ·{' '}
-                    {activeScenario.group === 'baseline' ? 'Part I' : 'Part II'}
-                  </span>
-                  <span className="chip">{activeScenario.reqs}</span>
+              <div className="flex flex-col justify-between p-5 lg:col-span-7">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="rounded border border-blue-200 bg-blue-50 px-2 py-0.5 font-mono text-xs font-semibold text-[#2563EB]">
+                      Scenario {activeScenario.id} · {activeScenario.group === 'baseline' ? 'Part I' : 'Part II'}
+                    </span>
+                    <span className="rounded border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-0.5 font-mono text-xs text-[#64748B]">
+                      {activeScenario.reqs}
+                    </span>
+                  </div>
+                  <h3 className="mt-3 text-lg font-semibold text-[#172033]">{activeScenario.title}</h3>
+                  <p className="mt-2 text-sm leading-relaxed text-[#64748B]">{activeScenario.desc}</p>
+                  <div className="mt-4 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] p-3.5">
+                    <span className="block font-mono text-[11px] font-semibold uppercase tracking-wider text-[#2563EB]">
+                      What the platform does
+                    </span>
+                    <p className="mt-1 text-xs leading-relaxed text-[#172033]">{activeScenario.outcome}</p>
+                  </div>
                 </div>
-                <h3 className="h3">{activeScenario.title}</h3>
-                <p className="body">{activeScenario.desc}</p>
-                <div className="scenario-outcome">
-                  <span className="scenario-outcome__lbl">What the platform does</span>
-                  <p className="small">{activeScenario.outcome}</p>
+                <div className="mt-4 pt-2">
+                  <a
+                    href="#/incidents"
+                    className="inline-flex items-center text-xs font-semibold text-[#2563EB] hover:text-[#1D4ED8]"
+                  >
+                    Replay Scenario {activeScenario.id} in Operator Console →
+                  </a>
                 </div>
               </div>
 
-              <div className="scenario-panel__right">
-                <span className="mono small">{activeScenario.window}</span>
-                <dl className="kv-list">
+              <div className="border-t border-[#E2E8F0] bg-[#F8FAFC] p-5 lg:col-span-5 lg:border-l lg:border-t-0">
+                <p className="font-mono text-xs text-[#64748B]">{activeScenario.window}</p>
+                <dl className="mt-3 divide-y divide-[#E2E8F0] rounded-md border border-[#E2E8F0] bg-white">
                   {activeScenario.metrics.map((metric) => (
-                    <div key={metric.label} className="kv-row">
-                      <dt>{metric.label}</dt>
-                      <dd>{metric.value}</dd>
+                    <div key={metric.label} className="flex flex-col gap-0.5 px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+                      <dt className="text-xs text-[#64748B]">{metric.label}</dt>
+                      <dd className="font-mono text-xs font-medium text-[#172033] sm:text-right">{metric.value}</dd>
                     </div>
                   ))}
                 </dl>
@@ -1172,62 +1176,37 @@ export function LandingPage() {
           </div>
         </section>
 
-        {/* 7b. ARCHITECTURE */}
-        <section className="section band" id="architecture" aria-labelledby="arch-title">
-          <div className="container">
-            <div className="section-head reveal">
-              <p className="label">07 — Architecture</p>
-              <h2 className="display-2" id="arch-title">
+        {/* 8. ARCHITECTURE */}
+        <section id="architecture" className="landing-section border-t border-[#E2E8F0] bg-white py-14 md:py-16" aria-labelledby="arch-title">
+          <div className="mx-auto max-w-6xl px-4 md:px-8">
+            <div className="max-w-2xl">
+              <SectionEyebrow>07 — Architecture</SectionEyebrow>
+              <h2 id="arch-title" className="mt-2 text-2xl font-semibold tracking-tight text-[#172033] md:text-3xl">
                 Lose a server, lose nothing. Core logic never leaks.
               </h2>
-              <p className="lead">
-                Domain rules sit inside a framework-free hexagonal core. At least two API instances
-                and a separate worker share one outbox so mid-incident failures lose zero state.
+              <p className="mt-3 text-sm leading-relaxed text-[#64748B] md:text-base">
+                Domain rules sit inside a framework-free hexagonal core. At least two API instances and a
+                separate worker share one outbox so mid-incident failures lose zero state.
               </p>
             </div>
 
-            <div className="grid-2">
-              <article className="card reveal">
-                <span className="mono accent">Ports &amp; Adapters</span>
-                <h3 className="h3">The core owns the ports</h3>
-                <p className="small">
-                  SLO math, attribution, safety chain and guardrails import zero web, DB or LLM
-                  SDKs. Architecture tests block leaks at build time.
-                </p>
-              </article>
-
-              <article className="card reveal">
-                <span className="mono accent">Chain of Responsibility</span>
-                <h3 className="h3">Eight guards gate every action</h3>
-                <p className="small">
-                  Human recency, emergency, self-heal, sync window, idempotency, blast radius,
-                  autonomy and approval run in order. Refusals name the exact guard.
-                </p>
-              </article>
-
-              <article className="card reveal">
-                <span className="mono accent">Command + Saga</span>
-                <h3 className="h3">GitOps fixes run as Sagas</h3>
-                <p className="small">
-                  Remediation runs through revert PR, CI and sync verification with an idempotency
-                  key and reverse compensations if a step fails.
-                </p>
-              </article>
-
-              <article className="card reveal">
-                <span className="mono accent">High availability · R17</span>
-                <h3 className="h3">Two instances, shared outbox</h3>
-                <p className="small">
-                  Two API servers behind a load balancer and an independent worker share idempotency
-                  keys and outbox state across restarts.
-                </p>
-              </article>
+            <div className="mt-8 grid grid-cols-1 gap-4 md:grid-cols-2">
+              {ARCHITECTURE_CARDS.map((card) => (
+                <article key={card.title} className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-5">
+                  <span className="font-mono text-xs font-semibold text-[#2563EB]">{card.tag}</span>
+                  <h3 className="mt-2 text-base font-semibold text-[#172033]">{card.title}</h3>
+                  <p className="mt-1.5 text-sm leading-relaxed text-[#64748B]">{card.desc}</p>
+                </article>
+              ))}
             </div>
 
-            <div className="patterns-row reveal" aria-label="Mandatory design patterns">
-              <span className="mono small">Enforced patterns:</span>
+            <div className="mt-6 flex flex-wrap items-center gap-2" aria-label="Mandatory design patterns">
+              <span className="font-mono text-xs font-medium text-[#64748B]">Enforced patterns:</span>
               {PATTERNS.map((pattern) => (
-                <span key={pattern} className="chip">
+                <span
+                  key={pattern}
+                  className="rounded border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1 font-mono text-xs text-[#172033]"
+                >
                   {pattern}
                 </span>
               ))}
@@ -1235,176 +1214,120 @@ export function LandingPage() {
           </div>
         </section>
 
-        {/* 8. ROLES */}
-        <section className="section" id="roles" aria-labelledby="roles-title">
-          <div className="container">
-            <div className="section-head reveal">
-              <p className="label">08 — Who sees what</p>
-              <h2 className="display-2" id="roles-title">
+        {/* 9. ROLES */}
+        <section id="roles" className="landing-section border-t border-[#E2E8F0] bg-[#F5F7FA] py-14 md:py-16" aria-labelledby="roles-title">
+          <div className="mx-auto max-w-6xl px-4 md:px-8">
+            <div className="max-w-2xl">
+              <SectionEyebrow>08 — Who sees what</SectionEyebrow>
+              <h2 id="roles-title" className="mt-2 text-2xl font-semibold tracking-tight text-[#172033] md:text-3xl">
                 One screen per role. Same truth.
               </h2>
-              <p className="lead">
-                Every person in the incident channel sees the answer they need from the same
-                persisted observations, attributions and audit log.
+              <p className="mt-3 text-sm leading-relaxed text-[#64748B] md:text-base">
+                Every person in the incident channel sees the answer they need from the same persisted
+                observations, attributions and audit log.
               </p>
             </div>
 
-            <div className="grid-4">
-              <article className="card reveal">
-                <span className="mono accent">Role 01</span>
-                <h3 className="h3">SRE on call</h3>
-                <p className="small">
-                  You see what is burning, which dependency broke, what action is safe, and what the
-                  platform already handled at 02:05.
-                </p>
-              </article>
-
-              <article className="card reveal">
-                <span className="mono accent">Role 02</span>
-                <h3 className="h3">Platform engineer</h3>
-                <p className="small">
-                  You get the exact object, field and commit diff, plus proof the proposed PR will
-                  not fight Argo CD or Flux.
-                </p>
-              </article>
-
-              <article className="card reveal">
-                <span className="mono accent">Role 03</span>
-                <h3 className="h3">Service owner</h3>
-                <p className="small">
-                  You inspect every metric, log line and trace span linking or exonerating your
-                  service before confirming or overriding attribution.
-                </p>
-              </article>
-
-              <article className="card reveal">
-                <span className="mono accent">Role 04</span>
-                <h3 className="h3">Engineering manager</h3>
-                <p className="small">
-                  You track remaining 30-day error budget, which incidents burned it, and severity
-                  grounded in user impact rather than alert volume.
-                </p>
-              </article>
+            <div className="mt-8 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              {ROLES.map((role) => (
+                <article key={role.title} className="rounded-lg border border-[#E2E8F0] bg-white p-4">
+                  <span className="font-mono text-xs font-semibold text-[#2563EB]">{role.num}</span>
+                  <h3 className="mt-2 text-base font-semibold text-[#172033]">{role.title}</h3>
+                  <p className="mt-1.5 text-xs leading-relaxed text-[#64748B]">{role.desc}</p>
+                </article>
+              ))}
             </div>
           </div>
         </section>
 
-        {/* 9. FINAL CTA */}
-        <section className="section" id="demo" aria-labelledby="demo-title">
-          <div className="container">
-            <div className="cta-card glow-bg reveal">
-              <p className="label">Live demonstration</p>
-              <h2 className="display-2" id="demo-title">
+        {/* 10. FINAL CTA */}
+        <section id="demo" className="landing-section border-t border-[#E2E8F0] bg-white py-14 md:py-16" aria-labelledby="demo-title">
+          <div className="mx-auto max-w-6xl px-4 md:px-8">
+            <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-6 md:p-10">
+              <SectionEyebrow>Live demonstration</SectionEyebrow>
+              <h2 id="demo-title" className="mt-2 text-2xl font-semibold tracking-tight text-[#172033] md:text-3xl">
                 Watch it decide — then watch it refuse.
               </h2>
-              <p className="lead">
-                Watch a config commit land, see burn rate computed across two windows with
-                exclusions shown, trace the fault to one DestinationRule field — and watch the
-                platform refuse to act because a human made that change minutes ago.
+              <p className="mt-3 max-w-2xl text-sm leading-relaxed text-[#64748B] md:text-base">
+                Watch a config commit land, see burn rate computed across two windows with exclusions
+                shown, trace the fault to one DestinationRule field — and watch the platform refuse to
+                act because a human made that change minutes ago.
               </p>
-              <div className="actions-row">
-                <a className="btn btn-primary" href="#/incidents">
-                  Run the scenarios
+              <div className="mt-6 flex flex-wrap items-center gap-3">
+                <a
+                  href="#/incidents"
+                  className="inline-flex min-h-11 items-center rounded-md bg-[#2563EB] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#1D4ED8]"
+                >
+                  Run Scenarios in Console →
                 </a>
-                <a className="btn btn-ghost" href="#chain">
-                  Review the chain
+                <a
+                  href="#/approvals"
+                  className="inline-flex min-h-11 items-center rounded-md border border-[#E2E8F0] bg-white px-4 py-2.5 text-sm font-medium text-[#172033] hover:bg-[#F8FAFC]"
+                >
+                  Open Approvals Queue
+                </a>
+                <a
+                  href="#/budget"
+                  className="inline-flex min-h-11 items-center rounded-md border border-[#E2E8F0] bg-white px-4 py-2.5 text-sm font-medium text-[#172033] hover:bg-[#F8FAFC]"
+                >
+                  View Error Budget
                 </a>
               </div>
-              <p className="mono small">
+              <p className="mt-4 font-mono text-xs text-[#64748B]">
                 24-hour build window · Local execution accepted · English interface, Bangla optional
-                ·{' '}
-                <a className="cta-console-link" href="#/incidents">
-                  Open operator console
-                </a>
               </p>
             </div>
           </div>
         </section>
       </main>
 
-      {/* 10. FOOTER */}
-      <footer className="footer">
-        <div className="container">
-          <div className="footer__grid">
-            <div className="footer__brand">
-              <a className="brand" href="#top" aria-label="CHA-BAGAN OPS AI top">
+      {/* FOOTER */}
+      <footer className="border-t border-[#E2E8F0] bg-[#F5F7FA] py-10">
+        <div className="mx-auto max-w-6xl px-4 md:px-8">
+          <div className="grid grid-cols-1 gap-8 md:grid-cols-12">
+            <div className="md:col-span-5">
+              <a href="#top" className="inline-flex items-center gap-2 text-sm font-semibold text-[#172033]">
                 <BrandMark />
                 <span>CHA-BAGAN OPS AI</span>
               </a>
-              <p className="small">The sardar of your service mesh.</p>
-              <p className="mono small">
+              <p className="mt-2 text-xs text-[#64748B]">The sardar of your service mesh.</p>
+              <p className="mt-2 font-mono text-[11px] text-[#64748B]">
                 Collect → Observe → Correlate → Attribute → Decide → Remediate → Verify → Learn
               </p>
             </div>
 
-            <div>
-              <p className="footer__col-title">Sections</p>
-              <ul className="footer__links">
-                <li>
-                  <a className="footer__link" href="#problem">
-                    Problem
-                  </a>
-                </li>
-                <li>
-                  <a className="footer__link" href="#chain">
-                    Chain
-                  </a>
-                </li>
-                <li>
-                  <a className="footer__link" href="#decisions">
-                    Decisions
-                  </a>
-                </li>
-                <li>
-                  <a className="footer__link" href="#ai">
-                    Agent
-                  </a>
-                </li>
+            <div className="md:col-span-2">
+              <p className="text-xs font-semibold uppercase tracking-wider text-[#172033]">Sections</p>
+              <ul className="mt-2.5 space-y-1.5 text-xs text-[#64748B]">
+                <li><a href="#problem" className="hover:text-[#172033]">Problem</a></li>
+                <li><a href="#chain" className="hover:text-[#172033]">Pipeline</a></li>
+                <li><a href="#decisions" className="hover:text-[#172033]">Decisions</a></li>
+                <li><a href="#ai" className="hover:text-[#172033]">Agent</a></li>
               </ul>
             </div>
 
-            <div>
-              <p className="footer__col-title">More</p>
-              <ul className="footer__links">
-                <li>
-                  <a className="footer__link" href="#guardrails">
-                    Guardrails
-                  </a>
-                </li>
-                <li>
-                  <a className="footer__link" href="#scenarios">
-                    Scenarios
-                  </a>
-                </li>
-                <li>
-                  <a className="footer__link" href="#architecture">
-                    Architecture
-                  </a>
-                </li>
-                <li>
-                  <a className="footer__link" href="#roles">
-                    Roles
-                  </a>
-                </li>
+            <div className="md:col-span-2">
+              <p className="text-xs font-semibold uppercase tracking-wider text-[#172033]">Console</p>
+              <ul className="mt-2.5 space-y-1.5 text-xs text-[#64748B]">
+                <li><a href="#/incidents" className="hover:text-[#172033]">Incidents</a></li>
+                <li><a href="#/approvals" className="hover:text-[#172033]">Approvals</a></li>
+                <li><a href="#/budget" className="hover:text-[#172033]">Error Budget</a></li>
+                <li><a href="#/scorecard" className="hover:text-[#172033]">Scorecard</a></li>
               </ul>
             </div>
 
-            <div>
-              <p className="footer__col-title">About</p>
-              <p className="small">
+            <div className="md:col-span-3">
+              <p className="text-xs font-semibold uppercase tracking-wider text-[#172033]">About</p>
+              <p className="mt-2.5 text-xs leading-relaxed text-[#64748B]">
                 Metropolitan University Inter-University AI Builders Hackathon 2026 · MU CSE Fest ·
                 4–5 December 2026, Sylhet.
-              </p>
-              <p className="small">
-                Kolapata Pay and every person, service, configuration and record in this project are
-                fictional.
               </p>
             </div>
           </div>
 
-          <div className="footer__bottom">
-            <span className="small">© 2026 CHA-BAGAN OPS AI team</span>
-            <span className="mono small">All times BST (UTC+6)</span>
+          <div className="mt-8 flex flex-wrap items-center justify-between gap-2 border-t border-[#E2E8F0] pt-6 text-xs text-[#64748B]">
+            <span>© 2026 CHA-BAGAN OPS AI team</span>
+            <span className="font-mono">All times BST (UTC+6)</span>
           </div>
         </div>
       </footer>

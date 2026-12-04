@@ -2,7 +2,21 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useMemo, useState } from 'react'
 import { loadScenario, setReasoningAdapter } from '../api/client'
 import { useIncidents, useSample, useScenarios } from '../api/queries'
-import { Badge, EmptyState, Kpi, MeterBar, Panel, SeverityBadge, StatusBadge, Td, Th } from '../components/ui'
+import {
+  Badge,
+  DataTable,
+  EmptyState,
+  ErrorState,
+  Kpi,
+  LoadingState,
+  MeterBar,
+  PageHeader,
+  Panel,
+  SeverityIndicator,
+  StatusBadge,
+  Td,
+  Th,
+} from '../components/ui'
 import { fmtBurn, fmtInt, fmtLocal, fmtPct, fmtUtc } from '../lib/format'
 import { modeLabel } from '../lib/labels'
 import { navigate } from '../lib/route'
@@ -30,12 +44,16 @@ function ScenarioGroup({
   items,
   loadedScenarios,
   pending,
+  loadingId,
+  recommendId,
   onLoad,
 }: {
   label: string
   items: ScenarioInfo[]
   loadedScenarios: Set<string>
   pending: boolean
+  loadingId: string | null
+  recommendId?: string
   onLoad: (id: string) => void
 }) {
   if (items.length === 0) return null
@@ -45,6 +63,8 @@ function ScenarioGroup({
       <div className="flex flex-wrap gap-1.5">
         {items.map((sc) => {
           const loaded = loadedScenarios.has(sc.id)
+          const isLoading = loadingId === sc.id
+          const isRecommended = !loaded && recommendId === sc.id
           return (
             <button
               key={sc.id}
@@ -55,11 +75,22 @@ function ScenarioGroup({
               className={`rounded border px-2.5 py-1 text-left text-xs disabled:opacity-50 ${
                 loaded
                   ? 'border-sky-300 bg-sky-50 text-sky-900 hover:bg-sky-100'
-                  : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
+                  : isRecommended
+                    ? 'border-emerald-400 bg-emerald-50 text-emerald-950 hover:bg-emerald-100'
+                    : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
               }`}
             >
               <span className="font-mono font-semibold">{sc.id}</span>
-              {sc.title && <span className="ml-1.5 text-slate-600">{sc.title}</span>}
+              {isLoading ? (
+                <span className="ml-1.5 font-medium text-sky-800">Loading…</span>
+              ) : (
+                sc.title && <span className="ml-1.5 text-slate-600">{sc.title}</span>
+              )}
+              {isRecommended && !isLoading && (
+                <span className="ml-1.5 rounded bg-emerald-200/70 px-1 py-0.5 text-[10px] font-semibold text-emerald-900">
+                  Start here
+                </span>
+              )}
             </button>
           )
         })}
@@ -70,7 +101,7 @@ function ScenarioGroup({
 
 export function IncidentList() {
   const qc = useQueryClient()
-  const { data, isPending, isError } = useIncidents()
+  const { data, isPending, isError, error, refetch } = useIncidents()
   const { data: sample } = useSample()
   const { data: scenarios } = useScenarios()
   const [filter, setFilter] = useState<'all' | 'action' | 'resolved'>('all')
@@ -150,39 +181,39 @@ export function IncidentList() {
   const burnScale = Math.max(14.4, peakBurn)
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight text-slate-900">Incidents</h1>
-          <p className="text-sm text-slate-500">
-            {win
-              ? `Indicator window ${fmtLocal(win.start)}–${fmtLocal(win.end)} (Asia/Dhaka)`
-              : 'Bounded detection, attribution, safety chain, and verification queue'}
-          </p>
-        </div>
-        {data && data.length > 0 && (
-          <div className="flex gap-1 rounded-md border border-slate-200 bg-white p-0.5 text-xs">
-            {(
-              [
-                ['all', `All (${data.length})`],
-                ['action', `Open (${openCount})`],
-                ['resolved', `Resolved (${resolvedCount})`],
-              ] as const
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setFilter(key)}
-                className={`rounded px-2.5 py-1 font-medium ${
-                  filter === key ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
+    <div className="space-y-6">
+      <PageHeader
+        title="Incidents"
+        subtitle={
+          win
+            ? `Indicator window ${fmtLocal(win.start)}–${fmtLocal(win.end)} (Asia/Dhaka)`
+            : 'Bounded detection, attribution, safety chain, and verification queue'
+        }
+        actions={
+          data && data.length > 0 ? (
+            <div className="flex gap-1 rounded-lg border border-[#E2E8F0] bg-white p-0.5 text-xs">
+              {(
+                [
+                  ['all', `All (${data.length})`],
+                  ['action', `Open (${openCount})`],
+                  ['resolved', `Resolved (${resolvedCount})`],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setFilter(key)}
+                  className={`rounded-md px-2.5 py-1 font-medium ${
+                    filter === key ? 'bg-[#2563EB] text-white' : 'text-[#64748B] hover:bg-[#F8FAFC] hover:text-[#172033]'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          ) : undefined
+        }
+      />
 
       {data && data.length > 0 && (
         <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -200,7 +231,7 @@ export function IncidentList() {
 
       <Panel
         title="Scenario Replay"
-        description="Load any fixture scenario into SQLite and run the deterministic-first pipeline. Highlighted scenarios are currently loaded."
+        description="Quick start: run Scenario A for a full SLO breach → approve → execute → verify → close walkthrough, or load any fixture into SQLite. Highlighted scenarios are currently loaded."
       >
         {scenarios && scenarios.length > 0 ? (
           <div className="space-y-3">
@@ -208,7 +239,9 @@ export function IncidentList() {
               label="Part I · Core SLO & Safety (A–H)"
               items={part1}
               loadedScenarios={loadedScenarios}
-              pending={replay.isPending}
+              pending={replay.isPending || testGuardrails.isPending}
+              loadingId={replay.isPending ? (replay.variables ?? null) : null}
+              recommendId={loadedScenarios.size === 0 ? 'A' : undefined}
               onLoad={(id) => replay.mutate(id)}
             />
             <ScenarioGroup
@@ -216,6 +249,7 @@ export function IncidentList() {
               items={part2}
               loadedScenarios={loadedScenarios}
               pending={replay.isPending || testGuardrails.isPending}
+              loadingId={replay.isPending ? (replay.variables ?? null) : null}
               onLoad={(id) => replay.mutate(id)}
             />
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2">
@@ -265,9 +299,17 @@ export function IncidentList() {
         </Panel>
       )}
 
-      <div className="rounded-md border border-slate-200 bg-white">
-        {isPending && <EmptyState>Loading incidents…</EmptyState>}
-        {isError && <EmptyState>Incidents could not be loaded.</EmptyState>}
+      <div className="rounded-lg border border-[#E2E8F0] bg-white">
+        {isPending && <LoadingState>Loading incidents…</LoadingState>}
+        {isError && (
+          <div className="p-4">
+            <ErrorState
+              title="Incidents could not be loaded"
+              message={error instanceof Error ? error.message : undefined}
+              onRetry={() => void refetch()}
+            />
+          </div>
+        )}
         {data && data.length === 0 && (
           <EmptyState>No open incidents yet. Select a scenario above to evaluate it end-to-end.</EmptyState>
         )}
@@ -275,28 +317,28 @@ export function IncidentList() {
           <EmptyState>No incidents match the selected filter.</EmptyState>
         )}
         {filtered.length > 0 && (
-          <ul className="divide-y divide-slate-100 md:hidden" aria-label="Incidents">
+          <ul className="divide-y divide-[#E2E8F0] md:hidden" aria-label="Incidents">
             {filtered.map((incident) => (
               <li key={incident.id} className="space-y-2 p-4">
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
-                    <a href={`#/incidents/${incident.id}`} className="font-mono text-sm font-medium text-sky-800 underline-offset-2 hover:underline">
+                    <a href={`#/incidents/${encodeURIComponent(incident.id)}`} className="font-mono text-sm font-semibold text-[#2563EB] underline-offset-2 hover:underline">
                       {incident.id}
                     </a>
-                    <p className="text-sm text-slate-700">{incident.title}</p>
+                    <p className="text-sm text-[#172033]">{incident.title}</p>
                   </div>
-                  <span className="shrink-0 font-mono text-sm">{fmtBurn(incident.indicator.burn)}</span>
+                  <span className="shrink-0 font-mono text-sm font-medium text-[#172033]">{fmtBurn(incident.indicator.burn)}</span>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <SeverityBadge severity={incident.severity} />
+                  <SeverityIndicator severity={incident.severity} />
                   {incident.indicator.page && <Badge tone="red">Paged</Badge>}
                   <StatusBadge status={incident.status} />
                   {incident.injectionHits && incident.injectionHits.length > 0 && <Badge tone="violet">Injection blocked</Badge>}
                   {incident.guardrailBlock?.blocked && <Badge tone="amber">Guardrail</Badge>}
                   {incident.indicator.lowTrafficSuppressed && <Badge tone="sky">Low traffic guard</Badge>}
                 </div>
-                <p className="text-sm text-slate-600">{causeCell(incident)}</p>
-                <p className="text-xs text-slate-500">
+                <p className="text-sm text-[#64748B]">{causeCell(incident)}</p>
+                <p className="text-xs text-[#64748B]">
                   {fmtInt(incident.indicator.errors)} of {fmtInt(incident.indicator.requests)} failed · detected {fmtLocal(incident.detectedAt)}
                 </p>
               </li>
@@ -304,70 +346,70 @@ export function IncidentList() {
           </ul>
         )}
         {filtered.length > 0 && (
-          <div className="hidden overflow-x-auto md:block">
-            <table className="min-w-[44rem] w-full divide-y divide-slate-200">
-              <caption className="sr-only">Incidents with status, severity, burn and cause</caption>
-              <thead className="bg-slate-50">
-                <tr>
-                  <Th>Incident</Th>
-                  <Th>Status</Th>
-                  <Th>Severity</Th>
-                  <Th align="right">Burn</Th>
-                  <Th align="right">Failed requests</Th>
-                  <Th>Cause</Th>
+          <DataTable
+            caption="Incidents with status, severity, burn and cause"
+            className="hidden md:block"
+          >
+            <thead>
+              <tr>
+                <Th>Incident</Th>
+                <Th>Status</Th>
+                <Th>Severity</Th>
+                <Th align="right">Burn</Th>
+                <Th align="right">Failed requests</Th>
+                <Th>Cause</Th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#E2E8F0]/70">
+              {filtered.map((incident) => (
+                <tr key={incident.id} className="hover:bg-[#F8FAFC]">
+                  <Td>
+                    <a href={`#/incidents/${encodeURIComponent(incident.id)}`} className="font-medium text-[#2563EB] underline-offset-2 hover:underline">
+                      <span className="font-mono text-[0.8125rem]">{incident.id}</span>
+                    </a>
+                    <div className="text-[#172033]">{incident.title}</div>
+                    <div className="text-xs text-[#64748B]" title={fmtUtc(incident.detectedAt)}>
+                      Detected {fmtLocal(incident.detectedAt)}
+                    </div>
+                  </Td>
+                  <Td>
+                    <div className="flex flex-wrap gap-1">
+                      <StatusBadge status={incident.status} />
+                      {incident.injectionHits && incident.injectionHits.length > 0 && (
+                        <Badge tone="violet">Injection blocked</Badge>
+                      )}
+                      {incident.guardrailBlock?.blocked && <Badge tone="amber">Guardrail</Badge>}
+                    </div>
+                  </Td>
+                  <Td>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <SeverityIndicator severity={incident.severity} />
+                      {incident.indicator.page && <Badge tone="red">Paged</Badge>}
+                      {incident.indicator.lowTrafficSuppressed && <Badge tone="sky">Low traffic</Badge>}
+                    </div>
+                  </Td>
+                  <Td align="right">
+                    <div className="ml-auto flex w-24 flex-col items-end gap-1">
+                      <span className="font-mono">{fmtBurn(incident.indicator.burn)}</span>
+                      <MeterBar
+                        value={incident.indicator.burn}
+                        max={burnScale}
+                        tone={incident.indicator.burn >= 14.4 ? 'red' : incident.indicator.burn >= 2 ? 'amber' : 'green'}
+                        thresholdPct={(14.4 / burnScale) * 100}
+                        label={`Burn rate ${fmtBurn(incident.indicator.burn)}`}
+                        heightClass="h-1.5"
+                      />
+                    </div>
+                  </Td>
+                  <Td align="right">
+                    {fmtInt(incident.indicator.errors)}
+                    <span className="text-[#64748B]"> / {fmtInt(incident.indicator.requests)}</span>
+                  </Td>
+                  <Td>{causeCell(incident)}</Td>
                 </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {filtered.map((incident) => (
-                  <tr key={incident.id} className="hover:bg-slate-50">
-                    <Td>
-                      <a href={`#/incidents/${incident.id}`} className="font-medium text-sky-800 underline-offset-2 hover:underline">
-                        <span className="font-mono text-[0.8125rem]">{incident.id}</span>
-                      </a>
-                      <div className="text-slate-600">{incident.title}</div>
-                      <div className="text-xs text-slate-500" title={fmtUtc(incident.detectedAt)}>
-                        Detected {fmtLocal(incident.detectedAt)}
-                      </div>
-                    </Td>
-                    <Td>
-                      <div className="flex flex-wrap gap-1">
-                        <StatusBadge status={incident.status} />
-                        {incident.injectionHits && incident.injectionHits.length > 0 && (
-                          <Badge tone="violet">Injection blocked</Badge>
-                        )}
-                        {incident.guardrailBlock?.blocked && <Badge tone="amber">Guardrail</Badge>}
-                      </div>
-                    </Td>
-                    <Td>
-                      <div className="flex flex-wrap gap-1">
-                        <SeverityBadge severity={incident.severity} />
-                        {incident.indicator.page && <Badge tone="red">Paged</Badge>}
-                        {incident.indicator.lowTrafficSuppressed && <Badge tone="sky">Low traffic</Badge>}
-                      </div>
-                    </Td>
-                    <Td align="right">
-                      <div className="ml-auto flex w-24 flex-col items-end gap-1">
-                        <span className="font-mono">{fmtBurn(incident.indicator.burn)}</span>
-                        <MeterBar
-                          value={incident.indicator.burn}
-                          max={burnScale}
-                          tone={incident.indicator.burn >= 14.4 ? 'red' : incident.indicator.burn >= 2 ? 'amber' : 'green'}
-                          thresholdPct={(14.4 / burnScale) * 100}
-                          label={`Burn rate ${fmtBurn(incident.indicator.burn)}`}
-                          heightClass="h-1.5"
-                        />
-                      </div>
-                    </Td>
-                    <Td align="right">
-                      {fmtInt(incident.indicator.errors)}
-                      <span className="text-slate-500"> / {fmtInt(incident.indicator.requests)}</span>
-                    </Td>
-                    <Td>{causeCell(incident)}</Td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+              ))}
+            </tbody>
+          </DataTable>
         )}
       </div>
     </div>
