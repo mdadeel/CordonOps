@@ -318,11 +318,13 @@ function IncidentDetailBody({ id }: { id: string }) {
   const [pirMarkdown, setPirMarkdown] = useState<string | null>(null)
   const [pirLoading, setPirLoading] = useState(false)
   const [pirCopied, setPirCopied] = useState(false)
+  const [pirCopyError, setPirCopyError] = useState<string | null>(null)
 
   const invalidate = () => {
     void qc.invalidateQueries({ queryKey: ['incident', id] })
     void qc.invalidateQueries({ queryKey: ['incidents'] })
     void qc.invalidateQueries({ queryKey: ['approvals'] })
+    void qc.invalidateQueries({ queryKey: ['sample'] })
     void qc.invalidateQueries({ queryKey: ['audit-logs'] })
     void qc.invalidateQueries({ queryKey: ['obs-health'] })
     void qc.invalidateQueries({ queryKey: ['calibration'] })
@@ -349,6 +351,7 @@ function IncidentDetailBody({ id }: { id: string }) {
         void qc.invalidateQueries({ queryKey: ['incident', id] })
         void qc.invalidateQueries({ queryKey: ['incidents'] })
         void qc.invalidateQueries({ queryKey: ['approvals'] })
+        void qc.invalidateQueries({ queryKey: ['sample'] })
       }
     },
   })
@@ -424,6 +427,7 @@ function IncidentDetailBody({ id }: { id: string }) {
   const handleGeneratePir = async () => {
     setPirLoading(true)
     setPirCopied(false)
+    setPirCopyError(null)
     try {
       const res = await getIncidentPir(id)
       setPirMarkdown(res.markdown)
@@ -1094,11 +1098,27 @@ function IncidentDetailBody({ id }: { id: string }) {
                       size="sm"
                       variant="secondary"
                       onClick={() => {
-                        void navigator.clipboard.writeText(pirMarkdown).then(() => setPirCopied(true))
+                        setPirCopyError(null)
+                        if (!navigator.clipboard?.writeText) {
+                          setPirCopyError('Clipboard access unavailable.')
+                          return
+                        }
+                        void navigator.clipboard
+                          .writeText(pirMarkdown)
+                          .then(() => setPirCopied(true))
+                          .catch(() => {
+                            setPirCopied(false)
+                            setPirCopyError('Clipboard access unavailable.')
+                          })
                       }}
                     >
                       {pirCopied ? 'Copied Markdown' : 'Copy Markdown'}
                     </Button>
+                    {pirCopyError && (
+                      <p role="alert" className="text-xs text-red-700">
+                        {pirCopyError}
+                      </p>
+                    )}
                   </div>
                 )}
               </div>

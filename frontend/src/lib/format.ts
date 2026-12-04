@@ -17,6 +17,9 @@ export function fmtPct(value: number, digits = 1): string {
 
 /** Local (Asia/Dhaka) date and time, e.g. "3 Dec 02:01". */
 export function fmtLocal(iso: string): string {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return '—'
   return new Intl.DateTimeFormat('en-GB', {
     timeZone: LOCAL_ZONE,
     day: 'numeric',
@@ -24,12 +27,15 @@ export function fmtLocal(iso: string): string {
     hour: '2-digit',
     minute: '2-digit',
     hour12: false,
-  }).format(new Date(iso))
+  }).format(d)
 }
 
 /** UTC time for tooltips, e.g. "2026-12-02 20:01 UTC". */
 export function fmtUtc(iso: string): string {
-  return `${new Date(iso).toISOString().replace('T', ' ').slice(0, 16)} UTC`
+  if (!iso) return '—'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return '—'
+  return `${d.toISOString().replace('T', ' ').slice(0, 16)} UTC`
 }
 
 export function fmtOptionalLocal(iso: string | null): string {

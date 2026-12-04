@@ -114,6 +114,8 @@ export function IncidentList() {
         const rest = (prev ?? []).filter((item) => item.id !== inc.id)
         return [inc, ...rest]
       })
+      void qc.invalidateQueries({ queryKey: ['incidents'] })
+      void qc.invalidateQueries({ queryKey: ['sample'] })
       void qc.invalidateQueries({ queryKey: ['audit-logs'] })
       void qc.invalidateQueries({ queryKey: ['approvals'] })
       void qc.invalidateQueries({ queryKey: ['obs-health'] })
@@ -134,6 +136,8 @@ export function IncidentList() {
         const rest = (prev ?? []).filter((item) => item.id !== inc.id)
         return [inc, ...rest]
       })
+      void qc.invalidateQueries({ queryKey: ['incidents'] })
+      void qc.invalidateQueries({ queryKey: ['sample'] })
       void qc.invalidateQueries({ queryKey: ['reasoning-adapter'] })
       void qc.invalidateQueries({ queryKey: ['ready'] })
       void qc.invalidateQueries({ queryKey: ['audit-logs'] })
@@ -202,6 +206,7 @@ export function IncidentList() {
                 <button
                   key={key}
                   type="button"
+                  aria-pressed={filter === key}
                   onClick={() => setFilter(key)}
                   className={`rounded-md px-2.5 py-1 font-medium ${
                     filter === key ? 'bg-[#2563EB] text-white' : 'text-[#64748B] hover:bg-[#F8FAFC] hover:text-[#172033]'
@@ -283,7 +288,7 @@ export function IncidentList() {
             {merchantRows.map((m) => (
               <a
                 key={`${m.incidentId}-${m.merchant_id}`}
-                href={`#/incidents/${m.incidentId}`}
+                href={`#/incidents/${encodeURIComponent(m.incidentId)}`}
                 className={`rounded border px-3 py-2 text-xs ${
                   m.status === 'CRITICAL'
                     ? 'border-red-300 bg-red-50 text-red-900'
