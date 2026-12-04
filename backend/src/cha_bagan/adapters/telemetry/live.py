@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from datetime import datetime
 
 import httpx
 
@@ -44,7 +43,7 @@ class PrometheusMetrics:
                     )
                 )
             return out
-        except Exception as exc:
+        except (httpx.HTTPError, ValueError, KeyError) as exc:
             if "prometheus_unreachable" not in SELF_TELEMETRY.degraded_reasons:
                 SELF_TELEMETRY.degraded_reasons.append(f"prometheus_unreachable:{type(exc).__name__}")
             return []
@@ -86,7 +85,7 @@ class LokiLogs:
                         )
                     )
             return lines
-        except Exception as exc:
+        except (httpx.HTTPError, ValueError, KeyError) as exc:
             if "loki_unreachable" not in SELF_TELEMETRY.degraded_reasons:
                 SELF_TELEMETRY.degraded_reasons.append(f"loki_unreachable:{type(exc).__name__}")
             return []
@@ -120,7 +119,7 @@ class TempoTraces:
                 )
                 for idx, t in enumerate(traces, start=1)
             ]
-        except Exception as exc:
+        except (httpx.HTTPError, ValueError, KeyError) as exc:
             if "tempo_unreachable" not in SELF_TELEMETRY.degraded_reasons:
                 SELF_TELEMETRY.degraded_reasons.append(f"tempo_unreachable:{type(exc).__name__}")
             return []

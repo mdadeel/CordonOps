@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 import httpx
 
@@ -142,7 +142,7 @@ class _TursoConnection:
         self._endpoint = f"{base}/v2/pipeline"
         self._headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
 
-    def __enter__(self) -> _TursoConnection:
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *args: object) -> None:
@@ -340,7 +340,7 @@ class SqliteStore:
             "service": row["service"],
             "status": row["status"],
             "payload": json.loads(row["payload_json"]),
-            "version": int(row["version"]) if "version" in row.keys() and row["version"] is not None else 1,
+            "version": int(row["version"]) if "version" in list(row.keys()) and row["version"] is not None else 1,
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }
@@ -355,7 +355,7 @@ class SqliteStore:
                 "service": r["service"],
                 "status": r["status"],
                 "payload": json.loads(r["payload_json"]),
-                "version": int(r["version"]) if "version" in r.keys() and r["version"] is not None else 1,
+                "version": int(r["version"]) if "version" in list(r.keys()) and r["version"] is not None else 1,
                 "created_at": r["created_at"],
                 "updated_at": r["updated_at"],
             }

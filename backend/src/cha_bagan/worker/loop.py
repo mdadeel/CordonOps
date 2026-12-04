@@ -46,7 +46,7 @@ def process_one_job(store: SqliteStore) -> bool:
             store.complete(job_id, {"incident_id": inc_id, "narrative": narrative})
         else:
             store.complete(job_id, {"skipped": True, "kind": kind})
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - worker boundary records any job failure without crashing loop
         store.fail_job(job_id, str(exc))
     return True
 

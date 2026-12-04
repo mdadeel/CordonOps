@@ -45,7 +45,7 @@ def test_l2_holds_write_while_l3_executes() -> None:
 
 
 def test_kill_switch_forces_l0_and_loop_budget_stops() -> None:
-    calls, tools = _mock_tools()
+    _calls, tools = _mock_tools()
     loop = BoundedAgentLoop(tools, budget=AgentBudget(max_identical_calls=2))
 
     res_ks = loop.run(

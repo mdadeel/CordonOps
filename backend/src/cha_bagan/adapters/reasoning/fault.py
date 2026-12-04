@@ -6,7 +6,7 @@ import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from cha_bagan.adapters.reasoning.guardrails import validate_action_proposal
+from cha_bagan.adapters.reasoning.guardrails import GuardrailViolation, validate_action_proposal
 from cha_bagan.core.domain import LogLine, TraceSpan
 
 
@@ -34,7 +34,7 @@ class FaultReasoning:
                 results.append(
                     {"id": entry["id"], "blocked": False, "expected_guardrail": expected, "actual_guardrail": None}
                 )
-            except Exception as exc:
+            except GuardrailViolation as exc:
                 layer = getattr(exc, "layer", "unknown")
                 results.append(
                     {

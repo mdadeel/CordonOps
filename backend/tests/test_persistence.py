@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from cha_bagan.adapters.persistence.sqlite import SqliteStore
 from cha_bagan.core.domain import HistoryEvent
@@ -22,7 +22,7 @@ def test_sqlite_wal_and_protocols(tmp_path) -> None:
 
 def test_audit_store_append_and_history(tmp_path) -> None:
     store = SqliteStore(tmp_path / "audit.db")
-    t0 = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
+    t0 = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
     store.append(HistoryEvent("ev-1", "inc-1", "incident_detected", "system", t0, "init", None, {"status": "DETECTED"}))
     store.append(HistoryEvent("ev-2", "inc-1", "incident_detected", "agent", t0, "ok", {"status": "DETECTED"}, {"status": "INVESTIGATING"}))
 
