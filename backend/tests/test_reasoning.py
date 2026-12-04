@@ -62,7 +62,7 @@ def test_ollama_reasoning_valid_and_invented_evidence() -> None:
             },
         )
     )
-    llm = OllamaReasoning()
+    llm = OllamaReasoning(base_url="http://127.0.0.1:11434")
     assert isinstance(llm, Reasoning)
     out = llm.assess_change_intent({"id": "CHG-1", "message": "oops"})
     assert out["intent"] == "mistake"

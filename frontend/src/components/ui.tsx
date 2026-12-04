@@ -1,4 +1,4 @@
-import type { ReactNode, RefObject } from 'react'
+import { useId, type ReactNode, type RefObject } from 'react'
 import { statusLabel } from '../lib/labels'
 import { navigate } from '../lib/route'
 import type { Chain, Severity, Status } from '../types'
@@ -425,14 +425,16 @@ export function ConfirmationDialog({
   onCancel: () => void
   onClose?: () => void
 }) {
+  const titleId = useId()
   return (
     <dialog
       ref={dialogRef}
+      aria-labelledby={titleId}
       onClose={onClose}
       className="m-auto w-full max-w-md rounded-lg border border-[#E2E8F0] bg-white p-5 shadow-lg backdrop:bg-[#172033]/40"
     >
       <div className="space-y-3">
-        <h2 className="text-base font-semibold text-[#172033]">{title}</h2>
+        <h2 id={titleId} className="text-base font-semibold text-[#172033]">{title}</h2>
         <p className="text-sm text-[#64748B]">{description}</p>
         <div className="flex justify-end gap-2 pt-2">
           <Button size="sm" variant="secondary" onClick={onCancel}>

@@ -18,6 +18,7 @@ from cha_bagan.api import service
 from cha_bagan.api.chanin_extras import router as chanin_router
 from cha_bagan.api.routes import router as api_router
 from cha_bagan.core.domain import HistoryEvent
+from cha_bagan.core.lifecycle.state import Status, can_transition
 from cha_bagan.core.stages.verify import verify_remediation
 from cha_bagan.worker.loop import build_reasoning_adapter, process_one_job
 
@@ -131,7 +132,7 @@ def load_scenario(scenario_id: str) -> dict[str, object]:
         incident_id,
         sid,
         service,
-        "DETECTED",
+        Status.DETECTED.value,
         {"scenario": sid, "service": service, "blocked_by_guard": raw.get("blocked_by_guard")},
     )
     store.append(
@@ -143,11 +144,11 @@ def load_scenario(scenario_id: str) -> dict[str, object]:
             timestamp=now,
             note=f"Loaded scenario {sid}",
             before=None,
-            after={"status": "DETECTED"},
+            after={"status": Status.DETECTED.value},
         )
     )
     job_id = store.enqueue("investigate", {"incident_id": incident_id, "service": service})
-    return {"incident_id": incident_id, "scenario_id": sid, "job_id": job_id, "status": "DETECTED"}
+    return {"incident_id": incident_id, "scenario_id": sid, "job_id": job_id, "status": Status.DETECTED.value}
 
 
 @app.get("/incidents")
@@ -185,8 +186,8 @@ def investigate_incident(incident_id: str) -> dict[str, object]:
     narrative = reasoning.narrate({"incident_id": incident_id, "service": inc["service"]})
     payload = dict(inc["payload"])  # type: ignore[arg-type]
     payload["narrative"] = narrative
-    store.save_incident(incident_id, str(inc["scenario_id"]), str(inc["service"]), "INVESTIGATING", payload)
-    return {"incident_id": incident_id, "status": "INVESTIGATING", "narrative": narrative}
+    store.save_incident(incident_id, str(inc["scenario_id"]), str(inc["service"]), Status.ATTRIBUTING.value, payload)
+    return {"incident_id": incident_id, "status": Status.ATTRIBUTING.value, "narrative": narrative}
 
 
 @app.post("/incidents/{incident_id}/approve")
@@ -198,8 +199,8 @@ def approve_and_execute(incident_id: str, body: ApproveRequest) -> dict[str, obj
     inc = store.get_incident(incident_id)
     if inc is None:
         raise HTTPException(status_code=404, detail="Incident not found")
-    if inc["status"] == "CLOSED":
-        raise HTTPException(status_code=409, detail="Incident is already CLOSED")
+    if inc["status"] == Status.RESOLVED.value:
+        raise HTTPException(status_code=409, detail="Incident is already RESOLVED")
 
     payload = dict(inc["payload"])  # type: ignore[arg-type]
     guard = payload.get("blocked_by_guard") or body.safety_override_guard
@@ -251,13 +252,26 @@ def approve_and_execute(incident_id: str, body: ApproveRequest) -> dict[str, obj
         "to_value": 2,
     }
     rem_result = remediation.apply(action, idem_key)
-    ver_result = verify_remediation(clock=clock, check_health=lambda: True, hold_seconds=body.hold_seconds)
+    ver_result = verify_remediation(
+        clock=clock,
+        check_health=lambda: (
+            bool(rem_result.get("applied"))
+            and not bool(store.get_kill_switch().get("enabled"))
+            and not bool(payload.get("symptom_persists"))
+        ),
+        check_cause_removed=lambda: (
+            remediation.cluster_state.get(action["target"], {}).get(action["field"]) == action["to_value"]
+        ),
+        hold_seconds=body.hold_seconds,
+    )
 
-    new_status = "RESOLVED" if ver_result.passed else "INVESTIGATING"
+    new_status = Status.VERIFYING.value if ver_result.passed else Status.ESCALATED.value
     payload["remediation"] = rem_result
     payload["verification"] = {
         "passed": ver_result.passed,
         "stage": ver_result.stage,
+        "cause_removed": ver_result.cause_removed,
+        "symptom_cleared": ver_result.symptom_cleared,
         "reason": ver_result.reason,
     }
     store.save_incident(incident_id, str(inc["scenario_id"]), str(inc["service"]), new_status, payload)
@@ -277,11 +291,21 @@ def close_incident(incident_id: str, body: CloseRequest) -> dict[str, object]:
         raise HTTPException(status_code=404, detail="Incident not found")
     if not body.actor.strip() or not body.note.strip():
         raise HTTPException(status_code=409, detail="Closure requires non-empty actor and note")
-    if inc["status"] == "CLOSED":
-        raise HTTPException(status_code=409, detail="Incident is already CLOSED")
+    if inc["status"] == Status.RESOLVED.value:
+        raise HTTPException(status_code=409, detail="Incident is already RESOLVED")
+    try:
+        cur_status = Status(str(inc["status"]))
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=f"Invalid incident status {inc['status']!r}") from exc
+    if not can_transition(cur_status, Status.RESOLVED):
+        raise HTTPException(status_code=409, detail=f"Cannot close incident from status {cur_status.value}")
+    payload = dict(inc["payload"])  # type: ignore[arg-type]
+    ver = payload.get("verification") if isinstance(payload.get("verification"), dict) else {}
+    if not (ver.get("passed") and ver.get("cause_removed") and ver.get("symptom_cleared")):
+        raise HTTPException(status_code=409, detail="Two-stage verification must pass before closing")
 
-    store.save_incident(incident_id, str(inc["scenario_id"]), str(inc["service"]), "CLOSED", inc["payload"])  # type: ignore[arg-type]
-    return {"incident_id": incident_id, "status": "CLOSED"}
+    store.save_incident(incident_id, str(inc["scenario_id"]), str(inc["service"]), Status.RESOLVED.value, payload)
+    return {"incident_id": incident_id, "status": Status.RESOLVED.value}
 
 
 app.include_router(api_router, prefix="/api")

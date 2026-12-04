@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Header, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
@@ -35,6 +35,11 @@ class KillSwitchRequest(BaseModel):
 
 class ReasoningModeRequest(BaseModel):
     mode: Literal["rules", "llm", "fault"]
+    actor: str = "operator"
+
+
+class ActorRequest(BaseModel):
+    actor: str = "operator"
 
 
 class AutonomyRequest(BaseModel):
@@ -74,7 +79,13 @@ def list_scenarios() -> dict[str, Any]:
 
 
 @router.post("/scenarios/{scenario_id}/load")
-def load_scenario(scenario_id: str) -> dict[str, Any]:
+def load_scenario(
+    scenario_id: str,
+    body: ActorRequest | None = None,
+    actor: str | None = None,
+    x_actor: str | None = Header(default=None, alias="X-Actor"),
+) -> dict[str, Any]:
+    _require_operator(x_actor or actor or (body.actor if body else "operator"))
     try:
         incident = service.load_and_evaluate_scenario(scenario_id)
     except FileNotFoundError as exc:
@@ -83,7 +94,12 @@ def load_scenario(scenario_id: str) -> dict[str, Any]:
 
 
 @router.post("/demo/reset")
-def reset_demo() -> dict[str, str]:
+def reset_demo(
+    body: ActorRequest | None = None,
+    actor: str | None = None,
+    x_actor: str | None = Header(default=None, alias="X-Actor"),
+) -> dict[str, str]:
+    _require_operator(x_actor or actor or (body.actor if body else "operator"))
     service.get_store().reset_demo_state()
     return {"status": "reset"}
 
@@ -183,7 +199,11 @@ def get_reasoning_adapter() -> dict[str, str]:
 
 
 @router.post("/reasoning-adapter")
-def set_reasoning_adapter(body: ReasoningModeRequest) -> dict[str, str]:
+def set_reasoning_adapter(
+    body: ReasoningModeRequest,
+    x_actor: str | None = Header(default=None, alias="X-Actor"),
+) -> dict[str, str]:
+    _require_operator(x_actor or body.actor)
     service.get_store().set_state("reasoning_adapter", body.mode)
     return {"mode": body.mode}
 
@@ -231,18 +251,20 @@ def get_incident_pir(incident_id: str) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail=f"Incident {incident_id!r} not found") from exc
 
 
-@router.post("/incidents/{incident_id}/autonomy")
-def set_autonomy(incident_id: str, body: AutonomyRequest) -> dict[str, Any]:
+@router.post("/incidents/{incident_id}/autonomy", response_model=None)
+def set_autonomy(incident_id: str, body: AutonomyRequest) -> dict[str, Any] | JSONResponse:
     _require_operator(body.actor)
     try:
         inc = service.set_incident_autonomy(incident_id, body.level, actor=body.actor)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=f"Incident {incident_id!r} not found") from exc
+    except service.ConflictError as exc:
+        return _conflict_response(exc)
     return {"incident": inc}
 
 
-@router.post("/incidents/{incident_id}/override")
-def override_incident(incident_id: str, body: OverrideRequest) -> dict[str, Any]:
+@router.post("/incidents/{incident_id}/override", response_model=None)
+def override_incident(incident_id: str, body: OverrideRequest) -> dict[str, Any] | JSONResponse:
     _require_operator(body.actor)
     try:
         inc = service.override_incident_decision(
@@ -254,4 +276,6 @@ def override_incident(incident_id: str, body: OverrideRequest) -> dict[str, Any]
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=f"Incident {incident_id!r} not found") from exc
+    except service.ConflictError as exc:
+        return _conflict_response(exc)
     return {"incident": inc}

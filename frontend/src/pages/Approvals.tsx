@@ -38,6 +38,7 @@ export function Approvals() {
       setApprovedIncidentId(incidentId)
       void qc.invalidateQueries({ queryKey: ['approvals'] })
       void qc.invalidateQueries({ queryKey: ['incidents'] })
+      void qc.invalidateQueries({ queryKey: ['sample'] })
       void qc.invalidateQueries({ queryKey: ['incident', incidentId] })
       void qc.invalidateQueries({ queryKey: ['audit-logs'] })
     },

@@ -9,6 +9,7 @@ from cha_bagan.adapters.persistence.sqlite import SqliteStore
 from cha_bagan.adapters.reasoning.fault import FaultReasoning
 from cha_bagan.adapters.reasoning.llm import FreeTierLLMReasoning, OllamaReasoning
 from cha_bagan.adapters.reasoning.rules import RulesReasoning
+from cha_bagan.core.lifecycle.state import Status
 from cha_bagan.core.ports import Reasoning
 
 
@@ -42,7 +43,7 @@ def process_one_job(store: SqliteStore) -> bool:
             if inc is not None:
                 inc_payload = dict(inc["payload"])  # type: ignore[arg-type]
                 inc_payload["narrative"] = narrative
-                store.save_incident(inc_id, str(inc["scenario_id"]), str(inc["service"]), "INVESTIGATING", inc_payload)
+                store.save_incident(inc_id, str(inc["scenario_id"]), str(inc["service"]), Status.ATTRIBUTING.value, inc_payload)
             store.complete(job_id, {"incident_id": inc_id, "narrative": narrative})
         else:
             store.complete(job_id, {"skipped": True, "kind": kind})

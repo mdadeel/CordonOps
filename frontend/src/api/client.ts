@@ -70,20 +70,34 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
     ...init,
   })
   const text = await res.text()
-  const data = text ? (JSON.parse(text) as Record<string, unknown>) : {}
+  let parsed: Record<string, unknown> | null = null
+  if (text) {
+    try {
+      const json: unknown = JSON.parse(text)
+      if (json && typeof json === 'object') {
+        parsed = json as Record<string, unknown>
+      }
+    } catch {
+      parsed = null
+    }
+  }
   if (!res.ok) {
     const message =
-      (typeof data.message === 'string' && data.message) ||
-      (typeof data.detail === 'string' && data.detail) ||
+      (typeof parsed?.message === 'string' && parsed.message) ||
+      (typeof parsed?.detail === 'string' && parsed.detail) ||
+      text.trim() ||
       `HTTP ${res.status}`
     throw new ApiError(
       res.status,
       message,
-      typeof data.code === 'string' ? data.code : undefined,
-      data.details,
+      typeof parsed?.code === 'string' ? parsed.code : undefined,
+      parsed?.details,
     )
   }
-  return data as T
+  if (text && parsed === null) {
+    throw new ApiError(res.status, `Invalid JSON response (${res.status})`)
+  }
+  return (parsed ?? {}) as T
 }
 
 function isNetworkError(err: unknown): boolean {
@@ -299,15 +313,24 @@ function normalizeIncident(raw: unknown): Incident {
 
 type IncidentLoad = { incidents: Incident[]; source: 'live' | 'sample' }
 
+let inFlightIncidents: Promise<IncidentLoad> | null = null
+
 async function loadIncidentsWithSource(): Promise<IncidentLoad> {
-  try {
-    const data = await requestJson<{ incidents?: unknown[] }>('/api/incidents')
-    const rawIncidents = Array.isArray(data.incidents) ? data.incidents : []
-    return { incidents: rawIncidents.map(normalizeIncident), source: 'live' }
-  } catch (err) {
-    if (isNetworkError(err)) return { incidents: SAMPLE.incidents, source: 'sample' }
-    throw err
+  if (!inFlightIncidents) {
+    inFlightIncidents = (async () => {
+      try {
+        const data = await requestJson<{ incidents?: unknown[] }>('/api/incidents')
+        const rawIncidents = Array.isArray(data.incidents) ? data.incidents : []
+        return { incidents: rawIncidents.map(normalizeIncident), source: 'live' as const }
+      } catch (err) {
+        if (isNetworkError(err)) return { incidents: SAMPLE.incidents, source: 'sample' as const }
+        throw err
+      } finally {
+        inFlightIncidents = null
+      }
+    })()
   }
+  return inFlightIncidents
 }
 
 export async function getIncidents(): Promise<Incident[]> {

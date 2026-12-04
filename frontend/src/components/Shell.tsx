@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { resetDemo, setKillSwitch, setReasoningAdapter, type ReasoningMode } from '../api/client'
-import { useAuditLogs, useApprovals, useKillSwitch, useNotifications, useReadyStatus, useReasoningAdapter, useSample } from '../api/queries'
+import { useAuditLogs, useKillSwitch, useNotifications, useReadyStatus, useReasoningAdapter, useSample } from '../api/queries'
 import { fmtLocal, fmtPct, fmtUtc } from '../lib/format'
 import { ActiveRoleContext, type ActiveRole } from '../lib/role'
 import { navigate } from '../lib/route'
@@ -187,8 +187,7 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
   const confirmOpenerRef = useRef<HTMLElement | null>(null)
   const auditDialogRef = useRef<HTMLDialogElement>(null)
   const auditOpenerRef = useRef<HTMLElement | null>(null)
-  const { data: sample } = useSample()
-  const { data: approvals } = useApprovals()
+  const { data: sample, isError: sampleError, error: sampleErrObj } = useSample()
   const { data: ks } = useKillSwitch()
   const { data: reasoning } = useReasoningAdapter()
   const { data: ready } = useReadyStatus()
@@ -222,6 +221,8 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['kill-switch'] })
       void qc.invalidateQueries({ queryKey: ['incidents'] })
+      void qc.invalidateQueries({ queryKey: ['approvals'] })
+      void qc.invalidateQueries({ queryKey: ['sample'] })
     },
   })
 
@@ -245,6 +246,17 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
   const ksActive = Boolean(ks?.active)
   const mode = reasoning?.mode ?? 'rules'
   const isLive = sample?.source === 'live'
+  const statusBadge = sampleError
+    ? {
+        tone: 'red' as const,
+        label: 'API Error',
+        title: sampleErrObj instanceof Error ? sampleErrObj.message : 'Backend request failed',
+      }
+    : isLive
+      ? { tone: 'green' as const, label: 'Live', title: 'SQLite WAL · Live' }
+      : sample?.source === 'sample'
+        ? { tone: 'amber' as const, label: 'Offline', title: 'Offline fallback' }
+        : { tone: 'neutral' as const, label: 'Connecting', title: 'Checking backend status' }
   const controlError =
     (toggleKs.error as Error | null)?.message ??
     (switchMode.error as Error | null)?.message ??
@@ -260,7 +272,7 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
     errorMsg: controlError,
   }
 
-  const pendingApprovals = (approvals ?? []).filter((a) => !a.approvalGranted).length
+  const pendingApprovals = (sample?.approvals ?? []).filter((a) => !a.approvalGranted).length
   const recentNotifs = notifications ?? []
   const clearControlErrors = () => {
     toggleKs.reset()
@@ -328,7 +340,7 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
               <p className="text-sm font-semibold tracking-tight text-slate-900">Cha-Bagan Ops</p>
               <p className="text-[11px] text-slate-500">Operator console</p>
             </div>
-            <nav aria-label="Primary mobile" className="-mx-1 flex gap-1 overflow-x-auto px-3 pb-2 pt-2">
+            <nav aria-label="Primary mobile" className="flex flex-wrap gap-1 px-3 pb-2 pt-2">
               {NAV.map((item) => (
                 <NavLink
                   key={item.key}
@@ -356,8 +368,8 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
                   SLO <span className="font-mono font-medium tabular-nums text-slate-800">{sample ? fmtPct(sample.objective, 1) : '—'}</span>{' '}
                   <span className="hidden sm:inline">(30d)</span>
                 </span>
-                <span title={isLive ? 'SQLite WAL · Live' : 'Offline fallback'}>
-                  <Badge tone={isLive ? 'green' : 'amber'}>{isLive ? 'Live' : 'Offline'}</Badge>
+                <span title={statusBadge.title}>
+                  <Badge tone={statusBadge.tone}>{statusBadge.label}</Badge>
                 </span>
                 {ready?.adapters && (
                   <span
@@ -377,7 +389,7 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
                 )}
               </div>
 
-              <div className="ml-auto flex shrink-0 items-center gap-1.5 text-xs text-slate-600">
+              <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5 text-xs text-slate-600">
                 <button
                   type="button"
                   onClick={openAudit}
@@ -394,7 +406,7 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
                     title="Role IDs: operator, sre-lead, viewer"
                     value={role}
                     onChange={(e) => setRole(e.target.value as ActiveRole)}
-                    className="max-w-[8.5rem] rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-800"
+                    className="max-w-[7.5rem] rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-800 sm:max-w-[8.5rem]"
                   >
                     <option value="operator">SRE on call</option>
                     <option value="sre-lead">Platform engineer</option>
