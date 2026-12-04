@@ -53,3 +53,26 @@ def test_two_stage_verification_passes_and_catches_regression() -> None:
     assert res_reg.stage == "hold"
     assert res_reg.immediate_ok is True
     assert res_reg.hold_ok is False
+
+
+def test_two_stage_verification_never_passes_while_cause_remains() -> None:
+    clock = _FakeClock()
+    health_checks = 0
+
+    def check_health() -> bool:
+        nonlocal health_checks
+        health_checks += 1
+        return True
+
+    result = verify_remediation(
+        clock=clock,
+        check_health=check_health,
+        check_cause_removed=lambda: False,
+    )
+
+    assert result.passed is False
+    assert result.cause_removed is False
+    assert result.symptom_cleared is False
+    assert result.stage == "cause"
+    assert health_checks == 0
+    assert clock.slept == []

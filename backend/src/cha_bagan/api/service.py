@@ -878,8 +878,8 @@ def execute_incident(
 
 def verify_incident(
     incident_id: str,
-    cause_reverted: bool = True,
-    symptom_cleared: bool = True,
+    cause_reverted: bool = False,
+    symptom_cleared: bool = False,
     actor: str = "verifier",
     store: SqliteStore | None = None,
 ) -> dict[str, Any]:
@@ -897,7 +897,12 @@ def verify_incident(
     return inc
 
 
-def close_incident(incident_id: str, actor: str = "operator", store: SqliteStore | None = None) -> dict[str, Any]:
+def close_incident(
+    incident_id: str,
+    actor: str = "operator",
+    note: str = "",
+    store: SqliteStore | None = None,
+) -> dict[str, Any]:
     store = store or get_store()
     inc = get_ui_incident(incident_id, store)
     if inc is None:
@@ -926,7 +931,13 @@ def close_incident(incident_id: str, actor: str = "operator", store: SqliteStore
     inc["status"] = Status.RESOLVED.value
     svc = inc["indicator"].get("service", "payments-api")
     _save_incident_checked(store, incident_id, svc, Status.RESOLVED.value, inc)
-    _append_audit(store, incident_id, "incident_resolved", actor, {"closed_by": actor})
+    _append_audit(
+        store,
+        incident_id,
+        "incident_resolved",
+        actor,
+        {"closed_by": actor, "note": note.strip()},
+    )
     return inc
 
 

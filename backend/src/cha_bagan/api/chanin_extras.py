@@ -26,16 +26,17 @@ def _acceptance_dir() -> Path:
 
 
 class ActionExecRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     idempotency_key: str
     actor: str = "operator"
-    approved: bool = False
-    safety_guard: str | None = None
 
 
 class ClosureRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     actor: str
     note: str
-    verification_passed: bool = False
 
 
 class AnalyzeRequest(BaseModel):
@@ -112,6 +113,7 @@ def get_observations(
     error_budget_remaining = max(0.0, round(1.0 - consumed_fraction, 6))
     low_traffic_guarded = total_requests < min_requests
     return {
+        "source": "synthetic_query_parameters",
         "total_requests": total_requests,
         "raw_failures": raw_failures,
         "user_visible_failures": user_visible_failures,
@@ -197,7 +199,7 @@ def execute_action(
     if body.safety_guard == "human_recent" or chain_code == "HUMAN_OWNED_RECENT_CHANGE":
         raise HTTPException(
             status_code=409,
-            detail={"code": "HUMAN_OWNED_RECENT_CHANGE", "message": "Recent human/EMERGENCY commit owns target."},
+            detail={"code": "HUMAN_OWNED_RECENT_CHANGE", "message": "Recent human change owns target."},
         )
     if body.safety_guard == "argo_self_heal" or chain_code == "CONTROLLER_CONFLICT":
         raise HTTPException(
@@ -252,7 +254,7 @@ def close_incident_checked(
 
     store = service.get_store()
     try:
-        closed = service.close_incident(incident_id, actor=actor, store=store)
+        closed = service.close_incident(incident_id, actor=actor, note=body.note, store=store)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=f"Incident {incident_id!r} not found") from exc
     except service.ConflictError as exc:

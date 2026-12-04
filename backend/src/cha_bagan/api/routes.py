@@ -23,8 +23,8 @@ class ApproveRequest(BaseModel):
 
 
 class VerifyRequest(BaseModel):
-    cause_reverted: bool = True
-    symptom_cleared: bool = True
+    cause_reverted: bool
+    symptom_cleared: bool
     actor: str = "verifier"
 
 

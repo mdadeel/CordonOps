@@ -61,7 +61,20 @@ def test_scenario_a_full_lifecycle_and_409_guards(client: TestClient) -> None:
     assert r_close_bad.status_code == 409
     assert r_close_bad.json()["code"] == "VERIFICATION_REQUIRED"
 
-    # 5. Verify (two-stage) -> Close -> RESOLVED
+    # 5. Verification requires explicit operator assertions; false checks cannot close.
+    r_missing = client.post(f"/api/incidents/{inc_id}/verify", json={})
+    assert r_missing.status_code == 422
+
+    r_false = client.post(
+        f"/api/incidents/{inc_id}/verify",
+        json={"cause_reverted": False, "symptom_cleared": True},
+    )
+    assert r_false.status_code == 200
+    r_close_false = client.post(f"/api/incidents/{inc_id}/close", json={"actor": "sre-lead"})
+    assert r_close_false.status_code == 409
+    assert r_close_false.json()["code"] == "VERIFICATION_REQUIRED"
+
+    # 6. Explicit two-stage verification -> Close -> RESOLVED
     r_ver = client.post(
         f"/api/incidents/{inc_id}/verify",
         json={"cause_reverted": True, "symptom_cleared": True},
@@ -218,8 +231,7 @@ def test_verify_and_close_before_remediation_execute_return_409(client: TestClie
     inc_id = client.post("/api/scenarios/A/load").json()["incident"]["id"]
 
     r_verify = client.post(f"/api/incidents/{inc_id}/verify", json={})
-    assert r_verify.status_code == 409
-    assert r_verify.json()["code"] == "EXECUTION_REQUIRED"
+    assert r_verify.status_code == 422
 
     r_close = client.post(f"/api/incidents/{inc_id}/close", json={})
     assert r_close.status_code == 409
@@ -344,7 +356,10 @@ def test_optimistic_locking_atomic_idempotency_and_health_probes(client: TestCli
 
     # Full execute -> verify -> close, then illegal transition on RESOLVED
     assert client.post(f"/api/incidents/{inc_id}/execute", json={"idempotency_key": "k-inflight"}).status_code == 200
-    assert client.post(f"/api/incidents/{inc_id}/verify", json={}).status_code == 200
+    assert client.post(
+        f"/api/incidents/{inc_id}/verify",
+        json={"cause_reverted": True, "symptom_cleared": True},
+    ).status_code == 200
     assert client.post(f"/api/incidents/{inc_id}/close", json={}).status_code == 200
     r_closed_exec = client.post(f"/api/incidents/{inc_id}/execute", json={"idempotency_key": "k-after-close"})
     assert r_closed_exec.status_code == 409
