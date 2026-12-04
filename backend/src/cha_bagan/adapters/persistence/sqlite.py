@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
+
+import httpx
 
 from cha_bagan.core.domain import HistoryEvent, to_utc
 
@@ -85,14 +88,106 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _turso_arg(val: object) -> dict[str, object]:
+    if val is None:
+        return {"type": "null"}
+    if isinstance(val, bool):
+        return {"type": "integer", "value": str(int(val))}
+    if isinstance(val, int):
+        return {"type": "integer", "value": str(val)}
+    if isinstance(val, float):
+        return {"type": "float", "value": val}
+    return {"type": "text", "value": str(val)}
+
+
+class _TursoCursor:
+    def __init__(self, rows: list[dict[str, object]]) -> None:
+        self._rows = rows
+
+    def fetchall(self) -> list[dict[str, object]]:
+        return self._rows
+
+    def fetchone(self) -> dict[str, object] | None:
+        return self._rows[0] if self._rows else None
+
+
+class _TursoConnection:
+    """Minimal sqlite3-compatible wrapper over Turso's HTTP /v2/pipeline API."""
+
+    def __init__(self, url: str, token: str) -> None:
+        http_url = url.replace("libsql://", "https://").rstrip("/")
+        self._endpoint = f"{http_url}/v2/pipeline"
+        self._headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+
+    def execute(self, sql: str, params: Sequence[object] = ()) -> _TursoCursor:
+        stmt: dict[str, object] = {"sql": sql}
+        if params:
+            stmt["args"] = [_turso_arg(p) for p in params]
+        resp = httpx.post(
+            self._endpoint,
+            headers=self._headers,
+            json={"requests": [{"type": "execute", "stmt": stmt}, {"type": "close"}]},
+            timeout=15.0,
+        )
+        resp.raise_for_status()
+        res = resp.json()["results"][0]
+        if res.get("type") == "error":
+            raise RuntimeError(res["error"].get("message", "Turso query error"))
+        exec_res = res["response"]["result"]
+        cols = [c["name"] for c in exec_res.get("cols", [])]
+        rows: list[dict[str, object]] = []
+        for raw_row in exec_res.get("rows", []):
+            row: dict[str, object] = {}
+            for col, cell in zip(cols, raw_row):
+                if cell.get("type") == "null":
+                    row[col] = None
+                elif cell.get("type") == "integer":
+                    row[col] = int(cell["value"])
+                elif cell.get("type") == "float":
+                    row[col] = float(cell["value"])
+                else:
+                    row[col] = cell.get("value")
+            rows.append(row)
+        return _TursoCursor(rows)
+
+    def executescript(self, script: str) -> None:
+        for stmt in script.split(";"):
+            s = stmt.strip()
+            if not s or s.upper().startswith("PRAGMA"):
+                continue
+            self.execute(s)
+
+    def commit(self) -> None:
+        pass
+
+    def rollback(self) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
+
+    def __enter__(self) -> _TursoConnection:
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        pass
+
+
 class SqliteStore:
-    """Thread-safe SQLite WAL store implementing AuditStore, JobQueue, AI cache, and Kill Switch."""
+    """Thread-safe SQLite WAL / Turso store implementing AuditStore, JobQueue, AI cache, and Kill Switch."""
 
     def __init__(self, db_path: str | Path = "cha_bagan.db") -> None:
         self.db_path = str(db_path)
+        self._turso_url = os.getenv("TURSO_DATABASE_URL", "").strip()
+        self._turso_token = os.getenv("TURSO_AUTH_TOKEN", "").strip()
         self._init_db()
 
-    def _connect(self) -> sqlite3.Connection:
+    def _use_turso(self) -> bool:
+        return bool(self._turso_url and self._turso_token and self.db_path == "cha_bagan.db")
+
+    def _connect(self) -> sqlite3.Connection | _TursoConnection:
+        if self._use_turso():
+            return _TursoConnection(self._turso_url, self._turso_token)
         conn = sqlite3.connect(self.db_path, check_same_thread=False, timeout=5.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL;")
