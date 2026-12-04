@@ -15,6 +15,7 @@ from cha_bagan.adapters.clock import SystemClock
 from cha_bagan.adapters.notify.inapp import InAppNotification
 from cha_bagan.adapters.persistence.sqlite import SqliteStore
 from cha_bagan.adapters.remediation.simulated import SimulatedClusterRemediation
+from cha_bagan.api.chanin_extras import router as chanin_router
 from cha_bagan.api.routes import router as api_router
 from cha_bagan.core.domain import HistoryEvent
 from cha_bagan.core.stages.verify import verify_remediation
@@ -228,3 +229,7 @@ def close_incident(incident_id: str, body: CloseRequest) -> dict[str, object]:
 
     store.save_incident(incident_id, str(inc["scenario_id"]), str(inc["service"]), "CLOSED", inc["payload"])  # type: ignore[arg-type]
     return {"incident_id": incident_id, "status": "CLOSED"}
+
+
+app.include_router(api_router, prefix="/api")
+app.include_router(chanin_router, prefix="/api")
