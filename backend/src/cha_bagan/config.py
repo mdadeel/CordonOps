@@ -17,7 +17,8 @@ from cha_bagan.core.contracts import EXCLUSION_IDS
 from cha_bagan.core.slo.burn import parse_window
 
 CONFIG_DIR_ENV = "CHA_BAGAN_CONFIG_DIR"
-_REPO_CONFIG = Path(__file__).resolve().parents[3] / "config"
+_P2_CONFIG = Path(__file__).resolve().parents[2] / "config"
+_REPO_CONFIG = _P2_CONFIG if _P2_CONFIG.exists() else Path(__file__).resolve().parents[3] / "config"
 _MATCH_SPEC: dict[str, dict[str, object]] = {
     "canary-route": {"is_canary": True},
     "mesh-local-rate-limit": {"mesh_rejected": True},

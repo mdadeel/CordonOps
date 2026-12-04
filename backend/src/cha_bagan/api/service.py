@@ -66,16 +66,23 @@ class ConflictError(Exception):
 
 
 def _repo_root() -> Path:
+    p3 = Path(__file__).resolve().parents[3]
+    if (p3 / "fixtures").exists() and (p3 / "config").exists():
+        return p3
     return Path(__file__).resolve().parents[4]
 
 
 def _db_path() -> str:
-    url = os.getenv("DATABASE_URL", "sqlite:///./cha_bagan.db")
-    if url.startswith("sqlite:///"):
+    if os.getenv("CHA_BAGAN_DB"):
+        return os.environ["CHA_BAGAN_DB"]
+    url = os.getenv("DATABASE_URL")
+    if url and url.startswith("sqlite:///"):
         raw = url.removeprefix("sqlite:///")
         p = Path(raw)
         return str(p if p.is_absolute() else _repo_root() / p)
-    return os.getenv("CHA_BAGAN_DB", str(_repo_root() / "cha_bagan.db"))
+    if os.getenv("VERCEL"):
+        return "/tmp/cha_bagan.db"
+    return str(_repo_root() / "cha_bagan.db")
 
 
 _STORE: SqliteStore | None = None
@@ -625,7 +632,10 @@ def evaluate_acceptance_scorecard() -> dict[str, Any]:
     """Dynamically evaluate Scenarios A–H against tests/acceptance/cases-part1.json."""
     import json
 
-    cases_path = _repo_root() / "backend" / "tests" / "acceptance" / "cases-part1.json"
+    root = _repo_root()
+    cases_path = root / "tests" / "acceptance" / "cases-part1.json"
+    if not cases_path.exists():
+        cases_path = root / "backend" / "tests" / "acceptance" / "cases-part1.json"
     if not cases_path.exists():
         return {"reading": "corrected", "passed": 0, "total": 0, "cases": []}
 
