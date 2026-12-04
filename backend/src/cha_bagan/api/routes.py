@@ -1,0 +1,169 @@
+"""FastAPI HTTP routes for CHA-BAGAN OPS AI."""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from fastapi import APIRouter, HTTPException
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
+
+from cha_bagan.api import service
+
+router = APIRouter()
+
+
+class ExecuteRequest(BaseModel):
+    idempotency_key: str
+    actor: str = "operator"
+
+
+class ApproveRequest(BaseModel):
+    actor: str = "operator"
+
+
+class VerifyRequest(BaseModel):
+    cause_reverted: bool = True
+    symptom_cleared: bool = True
+    actor: str = "verifier"
+
+
+class KillSwitchRequest(BaseModel):
+    active: bool
+    actor: str = "operator"
+
+
+class ReasoningModeRequest(BaseModel):
+    mode: Literal["rules", "llm", "fault"]
+
+
+def _conflict_response(exc: service.ConflictError) -> JSONResponse:
+    return JSONResponse(
+        status_code=409,
+        content={"code": exc.code, "message": exc.message, "details": exc.details},
+    )
+
+
+@router.get("/scenarios")
+def list_scenarios() -> dict[str, Any]:
+    store = service.get_store()
+    return {
+        "scenarios": service._available_scenarios(),
+        "active_scenario": store.get_state("active_scenario"),
+    }
+
+
+@router.post("/scenarios/{scenario_id}/load")
+def load_scenario(scenario_id: str) -> dict[str, Any]:
+    try:
+        incident = service.load_and_evaluate_scenario(scenario_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"incident": incident}
+
+
+@router.post("/demo/reset")
+def reset_demo() -> dict[str, str]:
+    service.get_store().reset_demo_state()
+    return {"status": "reset"}
+
+
+@router.get("/incidents")
+def list_incidents() -> dict[str, Any]:
+    store = service.get_store()
+    return {
+        "incidents": service.list_ui_incidents(store),
+        "kill_switch": bool(store.get_kill_switch().get("enabled", False)),
+        "reasoning_mode": service.get_reasoning_mode(store),
+    }
+
+
+@router.get("/incidents/{incident_id}")
+def get_incident(incident_id: str) -> dict[str, Any]:
+    inc = service.get_ui_incident(incident_id)
+    if inc is None:
+        raise HTTPException(status_code=404, detail=f"Incident {incident_id!r} not found")
+    return {"incident": inc}
+
+
+@router.post("/incidents/{incident_id}/approve")
+def approve_incident(incident_id: str, body: ApproveRequest | None = None) -> dict[str, Any]:
+    actor = body.actor if body else "operator"
+    try:
+        inc = service.approve_incident(incident_id, actor=actor)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"Incident {incident_id!r} not found") from exc
+    return {"incident": inc}
+
+
+@router.post("/incidents/{incident_id}/execute", response_model=None)
+def execute_incident(incident_id: str, body: ExecuteRequest) -> dict[str, Any] | JSONResponse:
+    try:
+        return service.execute_incident(
+            incident_id,
+            idempotency_key=body.idempotency_key,
+            actor=body.actor,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"Incident {incident_id!r} not found") from exc
+    except service.ConflictError as exc:
+        return _conflict_response(exc)
+
+
+@router.post("/incidents/{incident_id}/verify")
+def verify_incident(incident_id: str, body: VerifyRequest) -> dict[str, Any]:
+    try:
+        inc = service.verify_incident(
+            incident_id,
+            cause_reverted=body.cause_reverted,
+            symptom_cleared=body.symptom_cleared,
+            actor=body.actor,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"Incident {incident_id!r} not found") from exc
+    return {"incident": inc}
+
+
+@router.post("/incidents/{incident_id}/close", response_model=None)
+def close_incident(incident_id: str, body: ApproveRequest | None = None) -> dict[str, Any] | JSONResponse:
+    actor = body.actor if body else "operator"
+    try:
+        inc = service.close_incident(incident_id, actor=actor)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"Incident {incident_id!r} not found") from exc
+    except service.ConflictError as exc:
+        return _conflict_response(exc)
+    return {"incident": inc}
+
+
+@router.get("/kill-switch")
+def get_kill_switch() -> dict[str, bool]:
+    return {"active": bool(service.get_store().get_kill_switch().get("enabled", False))}
+
+
+@router.post("/kill-switch")
+def set_kill_switch(body: KillSwitchRequest) -> dict[str, Any]:
+    store = service.get_store()
+    store.set_kill_switch(body.active, reason="ui-toggle", updated_by=body.actor)
+    return {"active": body.active, "actor": body.actor}
+
+
+@router.get("/reasoning-adapter")
+def get_reasoning_adapter() -> dict[str, str]:
+    return {"mode": service.get_reasoning_mode(service.get_store())}
+
+
+@router.post("/reasoning-adapter")
+def set_reasoning_adapter(body: ReasoningModeRequest) -> dict[str, str]:
+    service.get_store().set_state("reasoning_adapter", body.mode)
+    return {"mode": body.mode}
+
+
+@router.get("/audit-logs")
+def get_audit_logs(limit: int = 100) -> dict[str, Any]:
+    return {"events": service.get_store().all_audit_events(limit=limit)}
+
+
+@router.get("/notifications")
+def get_notifications() -> dict[str, Any]:
+    return {"notifications": service.get_store().get_state("notifications", [])}

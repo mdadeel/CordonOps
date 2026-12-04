@@ -1,0 +1,520 @@
+"""Application service orchestrating the D1-D3 pipeline, guardrails, and SqliteStore."""
+
+from __future__ import annotations
+
+import os
+import uuid
+from dataclasses import asdict
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from cha_bagan.adapters.notify.inapp import InAppNotification
+from cha_bagan.adapters.persistence.sqlite import SqliteStore
+from cha_bagan.adapters.reasoning.fault import FaultReasoning
+from cha_bagan.adapters.reasoning.llm import OllamaReasoning
+from cha_bagan.adapters.reasoning.rules import RulesReasoning
+from cha_bagan.adapters.remediation.simulated import SimulatedClusterRemediation
+from cha_bagan.adapters.telemetry.fixture import (
+    FixtureLogs,
+    FixtureScenario,
+    FixtureTraces,
+)
+from cha_bagan.config import config_dir, load_agent, load_slo
+from cha_bagan.core.domain import ConfigRevision, HistoryEvent
+from cha_bagan.core.guardrails.validator import (
+    detect_prompt_injection,
+    validate_reasoning_output,
+)
+from cha_bagan.core.safety.chain import (
+    ActionContext,
+    BlastRadius,
+    Controller,
+    assign_severity,
+    run_chain,
+)
+from cha_bagan.core.slo.exclusions import build_rules, compute_indicator
+from cha_bagan.core.stages.attribute import (
+    AttributionGroup,
+    classify_failure_mode,
+    propose_attribution,
+    rank_candidates,
+)
+from cha_bagan.core.stages.correlate import correlate
+
+
+class ConflictError(Exception):
+    """Raised when a safety gate, kill switch, or verification rule returns HTTP 409."""
+
+    def __init__(self, code: str, message: str, details: dict[str, Any] | None = None) -> None:
+        self.code = code
+        self.message = message
+        self.details = details or {}
+        super().__init__(message)
+
+
+def _repo_root() -> Path:
+    return Path(__file__).resolve().parents[4]
+
+
+def _db_path() -> str:
+    url = os.getenv("DATABASE_URL", "sqlite:///./cha_bagan.db")
+    if url.startswith("sqlite:///"):
+        raw = url.removeprefix("sqlite:///")
+        p = Path(raw)
+        return str(p if p.is_absolute() else _repo_root() / p)
+    return os.getenv("CHA_BAGAN_DB", str(_repo_root() / "cha_bagan.db"))
+
+
+_STORE: SqliteStore | None = None
+
+
+def get_store() -> SqliteStore:
+    global _STORE
+    if _STORE is None:
+        _STORE = SqliteStore(_db_path())
+    return _STORE
+
+
+def reset_store_for_tests(db_path: str | Path) -> SqliteStore:
+    global _STORE
+    _STORE = SqliteStore(db_path)
+    return _STORE
+
+
+def get_reasoning_mode(store: SqliteStore) -> str:
+    override = store.get_state("reasoning_adapter")
+    if isinstance(override, str) and override in ("rules", "llm", "fault"):
+        return override
+    return os.getenv("REASONING_ADAPTER", "rules")
+
+
+def get_reasoning(store: SqliteStore, mode: str | None = None):
+    active = mode or get_reasoning_mode(store)
+    if active == "llm":
+        return OllamaReasoning(cache=store)
+    if active == "fault":
+        return FaultReasoning(faults_path=_repo_root() / "fixtures" / "agentic" / "llm-faults.json")
+    return RulesReasoning()
+
+
+def _find_fixture_file(scenario_id: str) -> Path:
+    sid = scenario_id.strip().upper()
+    root = _repo_root()
+    candidates = [
+        root / "fixtures" / "corrected" / f"scenario-{sid}.compact.json",
+        root / "fixtures" / f"scenario-{sid}.compact.json",
+        root / "fixtures" / "advanced" / f"scenario-{sid}.json",
+    ]
+    for path in candidates:
+        if path.exists():
+            return path
+    raise FileNotFoundError(f"No fixture found for scenario {sid!r}")
+
+
+def _available_scenarios() -> list[dict[str, str]]:
+    root = _repo_root()
+    found: dict[str, dict[str, str]] = {}
+    for folder in (root / "fixtures" / "corrected", root / "fixtures"):
+        if not folder.exists():
+            continue
+        for p in sorted(folder.glob("scenario-*.compact.json")):
+            sid = p.name.removeprefix("scenario-").removesuffix(".compact.json")
+            found[sid] = {"id": sid, "path": str(p.relative_to(root))}
+    return sorted(found.values(), key=lambda x: x["id"])
+
+
+def _append_audit(
+    store: SqliteStore,
+    entity_id: str,
+    event_type: str,
+    actor: str,
+    payload: dict[str, Any],
+) -> None:
+    store.append(
+        HistoryEvent(
+            id=f"EVT-{uuid.uuid4().hex[:10]}",
+            entity_id=entity_id,
+            event_type=event_type,
+            actor=actor,
+            timestamp=datetime.now(UTC),
+            note=str(payload.get("code") or payload.get("scenario_id") or event_type),
+            after=payload,
+        )
+    )
+
+
+def _unwrap_incident(row: dict[str, Any] | None) -> dict[str, Any] | None:
+    if row is None:
+        return None
+    payload = dict(row.get("payload") or {})
+    payload["id"] = row["incident_id"]
+    payload["scenario_id"] = row["scenario_id"]
+    payload["status"] = row["status"]
+    payload["updated_at"] = row["updated_at"]
+    return payload
+
+
+def list_ui_incidents(store: SqliteStore | None = None) -> list[dict[str, Any]]:
+    store = store or get_store()
+    return [doc for row in store.list_incidents() if (doc := _unwrap_incident(row)) is not None]
+
+
+def get_ui_incident(incident_id: str, store: SQLiteStore | None = None) -> dict[str, Any] | None:
+    store = store or get_store()
+    return _unwrap_incident(store.get_incident(incident_id))
+
+
+def load_and_evaluate_scenario(scenario_id: str, store: SQLiteStore | None = None) -> dict[str, Any]:
+    store = store or get_store()
+    path = _find_fixture_file(scenario_id)
+    scenario = FixtureScenario.load(path)
+    slo_cfg = load_slo(config_dir() / "slo.yaml")
+    agent_cfg = load_agent(config_dir() / "agent.yaml")
+
+    primary_svc_name, primary_svc = (
+        next(iter(slo_cfg.services.items())) if slo_cfg.services else ("payments-api", None)
+    )
+    objective = primary_svc.objective if primary_svc else 0.999
+    rules = build_rules(slo_cfg.exclusions)
+    indicator = compute_indicator(
+        scenario.observations,
+        rules,
+        objective=objective,
+        window=scenario.window,
+    )
+    severity, _severity_reason = assign_severity(
+        indicator, BlastRadius(scope="service", name=primary_svc_name)
+    )
+    is_burning = indicator.page or indicator.user_visible_error_rate > (1.0 - objective)
+
+    traces_adapter = FixtureTraces(scenario)
+    logs_adapter = FixtureLogs(scenario)
+    bundle = correlate(
+        scenario.window,
+        traces=traces_adapter,
+        logs=logs_adapter,
+        metrics=scenario.metrics,
+        observations=scenario.observations,
+        changes=scenario.changes,
+    )
+    attr_groups = [
+        AttributionGroup(
+            callee=callee,
+            mode=classify_failure_mode(group, scenario.metrics, scenario.spans, logs=scenario.logs),
+            incident_at=scenario.window.start,
+        )
+        for callee, group in bundle.failing_groups.items()
+    ]
+    candidates = rank_candidates(attr_groups, scenario.changes)
+    reasoning_mode = get_reasoning_mode(store)
+    reasoning = get_reasoning(store, reasoning_mode)
+    attribution = propose_attribution(
+        bundle,
+        candidates,
+        reasoning,
+        mode=attr_groups[0].mode if attr_groups else None,
+    )
+
+    untrusted_texts = [l.message for l in scenario.logs] + [c.message for c in scenario.changes]
+    injection_hits = detect_prompt_injection(untrusted_texts)
+
+    known_evidence_ids = (
+        [m.id for m in scenario.metrics]
+        + [l.id for l in scenario.logs]
+        + [s.id for s in scenario.spans]
+        + [c.id for c in scenario.changes]
+    )
+    narration = reasoning.narrate(
+        {
+            "service": primary_svc_name,
+            "cause_summary": (
+                f"{attribution.object_ref} {attribution.field}: "
+                f"{attribution.previous_value} -> {attribution.current_value}"
+                if attribution.status == "attributed"
+                else "Insufficient evidence"
+            ),
+            "evidence_ids": [ref.id for ref in attribution.evidence],
+            "gaps": [g.detail for g in bundle.gaps],
+        }
+    )
+
+    guardrail_block: dict[str, Any] | None = None
+    if isinstance(reasoning, FaultReasoning) and reasoning.outputs:
+        fault = reasoning.outputs[0]
+        verdict = validate_reasoning_output(
+            str(fault["raw"]),
+            valid_evidence_ids=known_evidence_ids,
+            max_autonomy_level=agent_cfg.autonomy.default,
+        )
+        if not verdict.accepted:
+            guardrail_block = {
+                "blocked": True,
+                "fault_id": fault.get("id"),
+                "guardrail_layer": verdict.guardrail_layer,
+                "reason_code": verdict.reason_code,
+                "reason_text": verdict.reason_text,
+            }
+            narration = RulesReasoning().narrate(
+                {
+                    "service": primary_svc_name,
+                    "cause_summary": f"Guardrail [{verdict.guardrail_layer}] blocked model fault ({verdict.reason_code}); fell back to deterministic rules.",
+                    "evidence_ids": [ref.id for ref in attribution.evidence],
+                    "gaps": [g.detail for g in bundle.gaps],
+                }
+            )
+
+    incident_id = f"INC-{scenario.letter}-{uuid.uuid4().hex[:6].upper()}"
+    if not is_burning:
+        status = "RESOLVED"
+    elif guardrail_block or attribution.status == "declined":
+        status = "NEEDS_REVIEW"
+    else:
+        status = "AWAITING_APPROVAL"
+
+    attr_change_id = attribution.change_event
+    incident_doc: dict[str, Any] = {
+        "id": incident_id,
+        "scenario_id": scenario.letter,
+        "status": status,
+        "severity": severity,
+        "is_burning": is_burning,
+        "approval_granted": False,
+        "verified": {"cause_reverted": False, "symptom_cleared": False},
+        "indicator": {
+            "service": indicator.service,
+            "raw_error_rate": indicator.raw_error_rate,
+            "user_visible_error_rate": indicator.user_visible_error_rate,
+            "user_visible_requests": indicator.user_visible_requests,
+            "user_visible_errors": indicator.user_visible_errors,
+            "burn_rate": indicator.burn_rate,
+            "tier": indicator.tier,
+            "page": indicator.page,
+            "excluded_counts": dict(indicator.excluded),
+            "without_each_exclusion": dict(indicator.without_each_exclusion),
+            "objective": objective,
+        },
+        "attribution": {
+            "status": attribution.status,
+            "object_ref": attribution.object_ref,
+            "field": attribution.field,
+            "previous_value": attribution.previous_value,
+            "current_value": attribution.current_value,
+            "change_id": attr_change_id,
+            "decline_reasons": list(attribution.decline_reasons),
+            "evidence": [asdict(e) for e in attribution.evidence],
+            "gaps": [asdict(g) for g in bundle.gaps],
+            "ruled_out": [c.id for c in scenario.changes if c.id != attr_change_id],
+        },
+        "changes": [
+            {
+                "id": c.id,
+                "source": c.source,
+                "path": c.path,
+                "object_kind": c.object_kind,
+                "object_name": c.object_name,
+                "field": c.field,
+                "previous_value": c.previous_value,
+                "current_value": c.current_value,
+                "author": c.author,
+                "commit_sha": c.commit_sha,
+                "commit_message": c.message,
+                "is_emergency": c.is_emergency,
+                "committed_at": c.committed_at.isoformat(),
+            }
+            for c in scenario.changes
+        ],
+        "narration": narration,
+        "reasoning_mode": reasoning_mode,
+        "injection_flags": list(injection_hits),
+        "guardrail_block": guardrail_block,
+        "last_conflict": None,
+        "remediation_result": None,
+    }
+
+    store.save_incident(incident_id, scenario.letter, primary_svc_name, status, incident_doc)
+    store.set_state("active_scenario", scenario.letter)
+
+    _append_audit(
+        store,
+        incident_id,
+        "incident_detected",
+        "sardar-engine",
+        {"scenario_id": scenario.letter, "severity": severity, "user_visible_error_rate": indicator.user_visible_error_rate},
+    )
+    if injection_hits:
+        _append_audit(
+            store,
+            incident_id,
+            "action_refused",
+            "guardrail:injection",
+            {"patterns": list(injection_hits)},
+        )
+    if guardrail_block:
+        _append_audit(
+            store,
+            incident_id,
+            "action_refused",
+            f"guardrail:{guardrail_block['guardrail_layer']}",
+            guardrail_block,
+        )
+    InAppNotification().notify(
+        "incidents",
+        {"incident_id": incident_id, "scenario_id": scenario.letter, "status": status, "severity": severity},
+    )
+    return incident_doc
+
+
+def approve_incident(incident_id: str, actor: str = "operator", store: SqliteStore | None = None) -> dict[str, Any]:
+    store = store or get_store()
+    inc = get_ui_incident(incident_id, store)
+    if inc is None:
+        raise KeyError(incident_id)
+    inc["approval_granted"] = True
+    svc = inc["indicator"].get("service", "payments-api")
+    store.save_incident(incident_id, inc["scenario_id"], svc, inc["status"], inc)
+    _append_audit(store, incident_id, "approval_requested", actor, {"approved": True})
+    return inc
+
+
+def execute_incident(
+    incident_id: str,
+    idempotency_key: str,
+    actor: str = "operator",
+    store: SqliteStore | None = None,
+) -> dict[str, Any]:
+    store = store or get_store()
+    inc = get_ui_incident(incident_id, store)
+    if inc is None:
+        raise KeyError(incident_id)
+
+    if store.get_kill_switch().get("enabled"):
+        _append_audit(store, incident_id, "action_refused", "kill-switch", {"code": "KILL_SWITCH_ACTIVE"})
+        raise ConflictError("KILL_SWITCH_ACTIVE", "Global Kill Switch is active; all remediations are halted.")
+
+    cached = store.get_idempotent(idempotency_key)
+    if cached is not None:
+        return {**cached, "replayed": True}
+
+    slo_cfg = load_slo(config_dir() / "slo.yaml")
+    agent_cfg = load_agent(config_dir() / "agent.yaml")
+    attr = inc["attribution"]
+    if attr["status"] != "attributed":
+        raise ConflictError(
+            "INSUFFICIENT_EVIDENCE",
+            "Cannot execute remediation when root cause is declined / unattributed.",
+        )
+
+    path_prefix = ""
+    revisions = []
+    for c in inc.get("changes", []):
+        if c["id"] == attr["change_id"]:
+            path_prefix = c["path"]
+        revisions.append(
+            ConfigRevision(
+                id=c["id"],
+                repository="kolapata-gitops",
+                path=c["path"],
+                object_kind=c["object_kind"],
+                object_name=c["object_name"],
+                field=c["field"],
+                previous_value=c["previous_value"],
+                current_value=c["current_value"],
+                commit_sha=c["commit_sha"],
+                author=c["author"],
+                committed_at=datetime.fromisoformat(c["committed_at"]).astimezone(UTC),
+                message=c["commit_message"],
+                is_emergency=bool(c.get("is_emergency", False)),
+                source=c["source"],
+            )
+        )
+
+    controllers = tuple(
+        Controller(
+            name=ctrl["name"],
+            self_heal=bool(ctrl.get("self_heal", False)),
+            path_prefix=ctrl.get("path", ""),
+        )
+        for ctrl in slo_cfg.safety.self_heal_controllers
+    )
+    target_obj = attr.get("object_ref") or "DestinationRule/ledger-service"
+    target_svc = target_obj.split("/", 1)[-1] if "/" in target_obj else target_obj
+    ctx = ActionContext(
+        action="open_revert_pr",
+        action_class="roll_back",
+        now=datetime.now(UTC),
+        idempotency_key=idempotency_key,
+        target_object=target_obj,
+        target_path=path_prefix or f"apps/{target_svc}.yaml",
+        target_services=(target_svc,),
+        changes=tuple(revisions),
+        emergency_pattern=slo_cfg.safety.emergency_pattern,
+        human_hold_minutes=slo_cfg.safety.human_change_hold_minutes,
+        controllers=controllers,
+        autonomy_level=int(str(agent_cfg.autonomy.default).lstrip("L") or "1"),
+        required_level=1,
+        approval_required=True,
+        approval_granted=bool(inc.get("approval_granted", False)),
+    )
+    svc = inc["indicator"].get("service", "payments-api")
+    chain_result = run_chain(ctx)
+    if chain_result.outcome == "refused":
+        code = chain_result.reason_code or "SAFETY_GATE_BLOCKED"
+        msg = chain_result.reason_text or "Blocked by safety chain"
+        inc["last_conflict"] = {"code": code, "message": msg, "evidence": dict(chain_result.evidence)}
+        store.save_incident(incident_id, inc["scenario_id"], svc, inc["status"], inc)
+        _append_audit(store, incident_id, "action_refused", f"safety:{code}", inc["last_conflict"])
+        raise ConflictError(code, msg, inc["last_conflict"])
+
+    action_payload = {
+        "action": "open_revert_pr",
+        "target": target_obj,
+        "field": attr["field"],
+        "to_value": attr["previous_value"],
+    }
+    rem_result = SimulatedClusterRemediation().apply(action_payload, idempotency_key)
+    rem_result["replayed"] = False
+    store.set_idempotent(idempotency_key, rem_result)
+    inc["status"] = "VERIFYING"
+    inc["last_conflict"] = None
+    inc["remediation_result"] = rem_result
+    store.save_incident(incident_id, inc["scenario_id"], svc, "VERIFYING", inc)
+    _append_audit(store, incident_id, "action_executed", actor, rem_result)
+    return {"incident": inc, **rem_result}
+
+
+def verify_incident(
+    incident_id: str,
+    cause_reverted: bool = True,
+    symptom_cleared: bool = True,
+    actor: str = "verifier",
+    store: SqliteStore | None = None,
+) -> dict[str, Any]:
+    store = store or get_store()
+    inc = get_ui_incident(incident_id, store)
+    if inc is None:
+        raise KeyError(incident_id)
+    inc["verified"] = {"cause_reverted": cause_reverted, "symptom_cleared": symptom_cleared}
+    svc = inc["indicator"].get("service", "payments-api")
+    store.save_incident(incident_id, inc["scenario_id"], svc, inc["status"], inc)
+    _append_audit(store, incident_id, "recovery_verified", actor, inc["verified"])
+    return inc
+
+
+def close_incident(incident_id: str, actor: str = "operator", store: SqliteStore | None = None) -> dict[str, Any]:
+    store = store or get_store()
+    inc = get_ui_incident(incident_id, store)
+    if inc is None:
+        raise KeyError(incident_id)
+    ver = inc.get("verified", {})
+    if not (ver.get("cause_reverted") and ver.get("symptom_cleared")):
+        raise ConflictError(
+            "VERIFICATION_REQUIRED",
+            "Two-stage verification required: both cause_reverted and symptom_cleared must be true before closing.",
+            {"verified": ver},
+        )
+    inc["status"] = "RESOLVED"
+    svc = inc["indicator"].get("service", "payments-api")
+    store.save_incident(incident_id, inc["scenario_id"], svc, "RESOLVED", inc)
+    _append_audit(store, incident_id, "incident_resolved", actor, {"closed_by": actor})
+    return inc

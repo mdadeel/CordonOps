@@ -1,4 +1,4 @@
-# How We Are Building CHA-BAGAN OPS AI (Guide & Judge Q&A)
+ How We Are Building CHA-BAGAN OPS AI (Guide & Judge Q&A)
 
 ## 1. What We Are Building
 We are **not** building a dashboard or a chatbot. We are building a **bounded incident-response agent** that drives one workflow end-to-end:

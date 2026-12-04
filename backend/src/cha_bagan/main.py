@@ -15,6 +15,7 @@ from cha_bagan.adapters.clock import SystemClock
 from cha_bagan.adapters.notify.inapp import InAppNotification
 from cha_bagan.adapters.persistence.sqlite import SqliteStore
 from cha_bagan.adapters.remediation.simulated import SimulatedClusterRemediation
+from cha_bagan.api.routes import router as api_router
 from cha_bagan.core.domain import HistoryEvent
 from cha_bagan.core.stages.verify import verify_remediation
 from cha_bagan.worker.loop import build_reasoning_adapter, process_one_job
@@ -33,7 +34,9 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-_DB_PATH = os.getenv("CHA_BAGAN_DB", "cha_bagan.db")
+app.include_router(api_router, prefix="/api")
+
+_DB_PATH = os.getenv("CHA_BAGAN_DB", "/tmp/cha_bagan.db" if os.getenv("VERCEL") else "cha_bagan.db")
 _FIXTURES_DIR = Path(__file__).resolve().parents[3] / "fixtures" / "corrected"
 
 store = SqliteStore(_DB_PATH)

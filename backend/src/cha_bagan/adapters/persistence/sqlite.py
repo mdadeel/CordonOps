@@ -65,6 +65,18 @@ CREATE TABLE IF NOT EXISTS jobs (
     updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status, created_at);
+
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+    key TEXT PRIMARY KEY,
+    response_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS platform_state (
+    key TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 """
 
 
@@ -149,7 +161,7 @@ class SqliteStore:
                 "VALUES (?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT(incident_id) DO UPDATE SET "
                 "status=excluded.status, payload_json=excluded.payload_json, updated_at=excluded.updated_at",
-                (incident_id, scenario_id, service, status, json.dumps(dict(payload)), now, now),
+                (incident_id, scenario_id, service, status, json.dumps(dict(payload), default=str), now, now),
             )
 
     def get_incident(self, incident_id: str) -> dict[str, object] | None:
@@ -275,3 +287,56 @@ class SqliteStore:
                 "UPDATE jobs SET status = 'failed', error = ?, updated_at = ? WHERE id = ?",
                 (error, _now_iso(), job_id),
             )
+
+    def all_audit_events(self, limit: int = 100) -> list[dict[str, object]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, entity_id, event_type, actor, timestamp, after_json, note "
+                "FROM audit_log ORDER BY seq DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [
+            {
+                "id": r["id"],
+                "entity_id": r["entity_id"],
+                "event_type": r["event_type"],
+                "actor": r["actor"],
+                "timestamp": r["timestamp"],
+                "payload": json.loads(r["after_json"]) if r["after_json"] else {"note": r["note"]},
+            }
+            for r in rows
+        ]
+
+    def get_state(self, key: str, default: object = None) -> object:
+        with self._connect() as conn:
+            row = conn.execute("SELECT value_json FROM platform_state WHERE key = ?", (key,)).fetchone()
+        return json.loads(row["value_json"]) if row else default
+
+    def set_state(self, key: str, value: object) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO platform_state (key, value_json, updated_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+                (key, json.dumps(value, default=str), _now_iso()),
+            )
+
+    def get_idempotent(self, key: str) -> dict[str, object] | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT response_json FROM idempotency_keys WHERE key = ?", (key,)).fetchone()
+        return json.loads(row["response_json"]) if row else None
+
+    def set_idempotent(self, key: str, response: Mapping[str, object]) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO idempotency_keys (key, response_json, created_at) VALUES (?, ?, ?)",
+                (key, json.dumps(dict(response), default=str), _now_iso()),
+            )
+
+    def reset_demo_state(self) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM incidents")
+            conn.execute("DELETE FROM idempotency_keys")
+            conn.execute("DELETE FROM jobs")
+            conn.execute("DELETE FROM audit_log")
+            conn.execute("DELETE FROM platform_state")
+            conn.execute("DELETE FROM kill_switch")
