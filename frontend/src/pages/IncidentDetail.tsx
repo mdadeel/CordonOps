@@ -16,18 +16,24 @@ import {
   Badge,
   Button,
   ChainOutcomeBadge,
+  DataTable,
   EmptyState,
+  ErrorState,
   Field,
-  Kpi,
+  LoadingState,
+  MeterBar,
+  MetricCard,
   Mono,
   Panel,
-  SeverityBadge,
+  SeverityIndicator,
   StatusBadge,
   Td,
   Th,
+  PageHeader,
 } from '../components/ui'
 import { fmtBurn, fmtInt, fmtLocal, fmtPct, fmtUtc } from '../lib/format'
 import { EVIDENCE_KIND_LABEL, guardLabel, modeLabel } from '../lib/labels'
+import { navigate } from '../lib/route'
 import type { Attribution, Chain, Incident } from '../types'
 
 function approvalBlockReason(
@@ -54,15 +60,35 @@ function approvalBlockReason(
 }
 
 function nextStep(incident: Incident, chain: Chain | null, retryAt: string | null): string {
-  if (chain?.outcome === 'refused') {
+  if (incident.status === 'RESOLVED') {
+    return 'Incident resolved. Generate or review the Post-Incident Review (PIR).'
+  }
+  if (incident.verified?.cause_reverted && incident.verified?.symptom_cleared) {
+    return 'Two-stage recovery verified. Ready to close incident.'
+  }
+  if (incident.remediationResult || incident.status === 'VERIFYING') {
+    return 'Remediation executed. Complete two-stage verification (cause reverted & symptom cleared).'
+  }
+  if (
+    chain?.outcome === 'refused' &&
+    chain.code !== 'APPROVAL_REQUIRED' &&
+    chain.code !== 'HELD_FOR_APPROVAL'
+  ) {
     const retry = retryAt ? ` Retry after ${fmtLocal(retryAt)}.` : ''
     return `Blocked by ${guardLabel(chain.guard)}.${retry}`
   }
+  if (incident.approvalGranted) {
+    return 'Approval granted. Ready to execute remediation.'
+  }
   if (incident.attribution?.status === 'declined') {
-    return 'Attribution declined. Review the missing evidence before any action.'
+    return 'Attribution declined. Review missing evidence or record an operator override before any action.'
   }
   if (incident.attribution?.status === 'attributed') {
-    return 'Cause attributed. Awaiting review.'
+    const level = incident.autonomyLevel ?? 'L2'
+    if (level === 'L0') {
+      return 'Cause attributed. Autonomy is L0 (observe only); switch to L1–L3 to approve and execute.'
+    }
+    return 'Cause attributed. Review safety chain and approve remediation.'
   }
   return 'Attribution in progress.'
 }
@@ -200,37 +226,34 @@ function ChainPanel({ chain }: { chain: Chain | null }) {
           ))}
         </dl>
       )}
-      <div className="overflow-x-auto">
-        <table className="min-w-full divide-y divide-slate-200">
-          <caption className="sr-only">Guard decisions in the order the chain evaluated them</caption>
-          <thead className="bg-slate-50">
-            <tr>
-              <Th>Guard</Th>
-              <Th>Result</Th>
-              <Th>Detail</Th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {chain.decisions.map((decision) => (
-              <tr key={decision.name}>
-                <Td>{guardLabel(decision.name)}</Td>
-                <Td>
-                  {decision.allowed ? (
-                    decision.code === 'PASS' ? (
-                      <Badge tone="green">Passed</Badge>
-                    ) : (
-                      <Badge tone="sky">Allowed with note</Badge>
-                    )
+      <DataTable caption="Guard decisions in the order the chain evaluated them" minWidthClass="min-w-full">
+        <thead>
+          <tr>
+            <Th>Guard</Th>
+            <Th>Result</Th>
+            <Th>Detail</Th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-[#E2E8F0]/60">
+          {chain.decisions.map((decision) => (
+            <tr key={decision.name}>
+              <Td>{guardLabel(decision.name)}</Td>
+              <Td>
+                {decision.allowed ? (
+                  decision.code === 'PASS' ? (
+                    <Badge tone="green">Passed</Badge>
                   ) : (
-                    <Badge tone="red">Blocked</Badge>
-                  )}
-                </Td>
-                <Td className="text-slate-700">{decision.text}</Td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+                    <Badge tone="blue">Allowed with note</Badge>
+                  )
+                ) : (
+                  <Badge tone="red">Blocked</Badge>
+                )}
+              </Td>
+              <Td className="text-[#475569]">{decision.text}</Td>
+            </tr>
+          ))}
+        </tbody>
+      </DataTable>
     </div>
   )
 }
@@ -241,37 +264,42 @@ function EvidencePanel({ attribution }: { attribution: Attribution | null }) {
     return <EmptyState>No evidence references are recorded for this incident.</EmptyState>
   }
   return (
-    <div className="-m-4 overflow-x-auto">
-      <table className="min-w-full divide-y divide-slate-200">
-        <caption className="sr-only">Evidence references: id and the query that produced each</caption>
-        <thead className="bg-slate-50">
-          <tr>
-            <Th>Kind</Th>
-            <Th>Id</Th>
-            <Th>Query</Th>
+    <DataTable
+      caption="Evidence references: id and the query that produced each"
+      minWidthClass="min-w-full"
+      className="-m-4"
+    >
+      <thead>
+        <tr>
+          <Th>Kind</Th>
+          <Th>Id</Th>
+          <Th>Query</Th>
+        </tr>
+      </thead>
+      <tbody className="divide-y divide-[#E2E8F0]/60">
+        {evidence.map((ref) => (
+          <tr key={`${ref.kind}-${ref.id}`}>
+            <Td className="whitespace-nowrap">{EVIDENCE_KIND_LABEL[ref.kind] ?? ref.kind}</Td>
+            <Td className="whitespace-nowrap">
+              <Mono>{ref.id}</Mono>
+            </Td>
+            <Td className="text-[#475569]">
+              <Mono>{ref.query}</Mono>
+            </Td>
           </tr>
-        </thead>
-        <tbody className="divide-y divide-slate-100">
-          {evidence.map((ref) => (
-            <tr key={`${ref.kind}-${ref.id}`}>
-              <Td className="whitespace-nowrap">{EVIDENCE_KIND_LABEL[ref.kind] ?? ref.kind}</Td>
-              <Td className="whitespace-nowrap">
-                <Mono>{ref.id}</Mono>
-              </Td>
-              <Td className="text-slate-700">
-                <Mono>{ref.query}</Mono>
-              </Td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+        ))}
+      </tbody>
+    </DataTable>
   )
 }
 
 export function IncidentDetail({ id }: { id: string }) {
+  return <IncidentDetailBody key={id} id={id} />
+}
+
+function IncidentDetailBody({ id }: { id: string }) {
   const qc = useQueryClient()
-  const { data: incident, isPending, isError } = useIncident(id)
+  const { data: incident, isPending, isError, error, refetch } = useIncident(id)
   const { data: approvals } = useApprovals()
   const { data: sample } = useSample()
   const { data: auditEvents } = useAuditLogs(50)
@@ -286,6 +314,7 @@ export function IncidentDetail({ id }: { id: string }) {
   const [editField, setEditField] = useState('')
   const [editNote, setEditNote] = useState('')
   const [overrideError, setOverrideError] = useState<string | null>(null)
+  const [overrideSaved, setOverrideSaved] = useState(false)
   const [pirMarkdown, setPirMarkdown] = useState<string | null>(null)
   const [pirLoading, setPirLoading] = useState(false)
   const [pirCopied, setPirCopied] = useState(false)
@@ -371,14 +400,19 @@ export function IncidentDetail({ id }: { id: string }) {
       }),
     onSuccess: () => {
       setOverrideError(null)
+      setOverrideSaved(true)
       setConflict(null)
       setEditNote('')
       invalidate()
     },
-    onError: onActionError,
+    onError: (err) => {
+      setOverrideSaved(false)
+      onActionError(err)
+    },
   })
 
   const handleSaveOverride = () => {
+    setOverrideSaved(false)
     if (!editObj.trim() && !editField.trim() && !editNote.trim()) {
       setOverrideError('Enter an object, field, or correction note before saving.')
       return
@@ -400,14 +434,27 @@ export function IncidentDetail({ id }: { id: string }) {
     }
   }
 
-  if (isPending) return <EmptyState>Loading incident…</EmptyState>
-  if (isError) return <EmptyState>The incident could not be loaded.</EmptyState>
+  if (isPending) return <LoadingState>Loading incident…</LoadingState>
+  if (isError) {
+    return (
+      <ErrorState
+        title="The incident could not be loaded"
+        message={error instanceof Error ? error.message : undefined}
+        onRetry={() => void refetch()}
+      />
+    )
+  }
   if (!incident) {
     return (
-      <div className="space-y-3">
-        <EmptyState>No incident {id} was found.</EmptyState>
-        <a href="#/incidents" className="text-sm underline underline-offset-2">Back to incidents</a>
-      </div>
+      <EmptyState
+        action={
+          <Button variant="secondary" onClick={() => navigate('/incidents')}>
+            Back to incidents
+          </Button>
+        }
+      >
+        No incident <span className="font-mono">{id}</span> was found.
+      </EmptyState>
     )
   }
 
@@ -415,24 +462,58 @@ export function IncidentDetail({ id }: { id: string }) {
   const approval = approvals?.find((item) => item.incidentId === incident.id) ?? null
   const retryAt = approval?.retryAt ?? null
   const approvalBlock = approvalBlockReason(incident, chain)
+  const autonomyLevel = incident.autonomyLevel ?? 'L2'
+  const isReadOnlyAutonomy = autonomyLevel === 'L0'
+  const isResolved = incident.status === 'RESOLVED'
+  const isExecuted = Boolean(incident.remediationResult) || incident.status === 'VERIFYING' || isResolved
+  const isVerified = Boolean(incident.verified?.cause_reverted && incident.verified?.symptom_cleared)
+  const canExecute =
+    !isResolved && !approvalBlock && !isReadOnlyAutonomy && (Boolean(incident.approvalGranted) || autonomyLevel === 'L3')
+  const canVerify = !isResolved && isExecuted
+  const canClose = !isResolved && isExecuted && isVerified
+  const currentStep = isResolved
+    ? 'pir'
+    : isVerified
+      ? 'close'
+      : isExecuted
+        ? 'verify'
+        : incident.approvalGranted || autonomyLevel === 'L3'
+          ? 'execute'
+          : 'approve'
 
   return (
     <div className="space-y-6">
-      <div>
-        <a href="#/incidents" className="text-sm text-slate-600 underline underline-offset-2 hover:text-slate-900">
-          Incidents
-        </a>
-        <div className="mt-2 flex flex-wrap items-center gap-2">
-          <h1 className="font-mono text-xl font-semibold text-slate-900">{incident.id}</h1>
-          <SeverityBadge severity={incident.severity} />
-          <StatusBadge status={incident.status} />
-          {indicator.page && <Badge tone="red">Paged</Badge>}
-        </div>
-        <p className="mt-1 text-base text-slate-800">{incident.title}</p>
-        <p className="text-sm text-slate-500" title={fmtUtc(incident.detectedAt)}>
-          Detected {fmtLocal(incident.detectedAt)} · scenario {incident.scenario}
-        </p>
-      </div>
+      <PageHeader
+        breadcrumbs={[
+          { label: 'Incidents', href: '/incidents' },
+          { label: incident.id },
+        ]}
+        title={
+          <span className="inline-flex flex-wrap items-center gap-2.5">
+            <span className="font-mono">{incident.id}</span>
+            <SeverityIndicator severity={incident.severity} />
+            <StatusBadge status={incident.status} />
+            {indicator.page && <Badge tone="red">Paged</Badge>}
+          </span>
+        }
+        subtitle={incident.title}
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs text-[#64748B]" title={fmtUtc(incident.detectedAt)}>
+              Detected {fmtLocal(incident.detectedAt)} · scenario <span className="font-mono">{incident.scenario}</span>
+            </span>
+            <div className="lg:hidden">
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => document.getElementById('action')?.scrollIntoView()}
+              >
+                Jump to Remediation
+              </Button>
+            </div>
+          </div>
+        }
+      />
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
         <div className="space-y-6 lg:col-span-2">
@@ -446,39 +527,103 @@ export function IncidentDetail({ id }: { id: string }) {
 
           <Panel id="indicator" title="Indicator" description="User-visible rate after exclusions, measured at the edge.">
             <dl className="grid grid-cols-2 gap-3 md:grid-cols-4">
-              <Kpi label="Burn rate" value={fmtBurn(indicator.burn)} sub="user-visible ÷ budget" />
-              <Kpi label="User-visible error rate" value={fmtPct(indicator.uvErrorRate, 2)} />
-              <Kpi label="Raw error rate" value={fmtPct(indicator.rawErrorRate, 2)} sub="before exclusions" />
-              <Kpi
+              <MetricCard
+                label="Burn rate"
+                value={fmtBurn(indicator.burn)}
+                tone={indicator.burn >= 14.4 ? 'red' : indicator.burn >= 2 ? 'amber' : 'green'}
+                sub="user-visible ÷ budget"
+              />
+              <MetricCard
+                label="User-visible error rate"
+                value={fmtPct(indicator.uvErrorRate, 2)}
+                tone={indicator.uvErrorRate >= 0.01 ? 'red' : indicator.uvErrorRate > 0.001 ? 'amber' : 'green'}
+              />
+              <MetricCard label="Raw error rate" value={fmtPct(indicator.rawErrorRate, 2)} sub="before exclusions" />
+              <MetricCard
                 label="Failed requests"
                 value={fmtInt(indicator.errors)}
                 sub={`of ${fmtInt(indicator.requests)} user-visible`}
               />
             </dl>
-            <div className="mt-4 overflow-x-auto">
-              <table className="min-w-full divide-y divide-slate-200">
-                <caption className="sr-only">Burn-rate tiers for this incident</caption>
-                <thead className="bg-slate-50">
+            <div className="mt-4 rounded-md border border-slate-200 bg-slate-50/70 p-3 text-xs">
+              <div className="flex items-center justify-between font-medium text-slate-700">
+                <span>Signal vs. noise (exclusion filtering)</span>
+                <span className="font-mono text-slate-500">
+                  {fmtPct(indicator.uvErrorRate, 2)} signal vs {fmtPct(indicator.rawErrorRate, 2)} raw
+                </span>
+              </div>
+              {(() => {
+                const rateMax = Math.max(indicator.rawErrorRate, indicator.uvErrorRate, 0.0001)
+                return (
+                  <div className="mt-2 space-y-1.5">
+                    <div className="grid grid-cols-[6.5rem_1fr_4rem] items-center gap-2">
+                      <span className="text-slate-600">User-visible</span>
+                      <MeterBar
+                        value={indicator.uvErrorRate}
+                        max={rateMax}
+                        tone={indicator.burn >= 14.4 ? 'red' : indicator.burn >= 2 ? 'amber' : 'green'}
+                        label="User-visible error rate"
+                      />
+                      <span className="text-right font-mono text-slate-800">{fmtPct(indicator.uvErrorRate, 2)}</span>
+                    </div>
+                    <div className="grid grid-cols-[6.5rem_1fr_4rem] items-center gap-2">
+                      <span className="text-slate-500">Raw (noisy)</span>
+                      <MeterBar
+                        value={indicator.rawErrorRate}
+                        max={rateMax}
+                        tone="neutral"
+                        label="Raw error rate before exclusions"
+                      />
+                      <span className="text-right font-mono text-slate-600">{fmtPct(indicator.rawErrorRate, 2)}</span>
+                    </div>
+                  </div>
+                )
+              })()}
+            </div>
+            <div className="mt-4">
+              <DataTable caption="Burn-rate tiers for this incident" minWidthClass="min-w-full">
+                <thead>
                   <tr>
                     <Th>Tier</Th>
                     <Th align="right">Long</Th>
                     <Th align="right">Short</Th>
                     <Th align="right">Factor</Th>
+                    <Th>Threshold meter</Th>
                     <Th>Result</Th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {indicator.ladder.map((tier) => (
-                    <tr key={tier.tier}>
-                      <Td>Tier {tier.tier}</Td>
-                      <Td align="right">{tier.long === null ? 'not covered' : fmtBurn(tier.long)}</Td>
-                      <Td align="right">{tier.short === null ? 'not covered' : fmtBurn(tier.short)}</Td>
-                      <Td align="right">{fmtBurn(tier.factor)}</Td>
-                      <Td>{tier.firing ? <Badge tone="red">Fires · {tier.action}</Badge> : <Badge>Below threshold</Badge>}</Td>
-                    </tr>
-                  ))}
+                <tbody className="divide-y divide-[#E2E8F0]/60">
+                  {indicator.ladder.map((tier) => {
+                    const effectiveBurn = Math.max(tier.long ?? 0, tier.short ?? 0)
+                    const meterMax = Math.max(tier.factor * 2, effectiveBurn, 1)
+                    const thresholdPct = (tier.factor / meterMax) * 100
+                    return (
+                      <tr key={tier.tier}>
+                        <Td>Tier {tier.tier}</Td>
+                        <Td align="right">{tier.long === null ? 'not covered' : fmtBurn(tier.long)}</Td>
+                        <Td align="right">{tier.short === null ? 'not covered' : fmtBurn(tier.short)}</Td>
+                        <Td align="right">{fmtBurn(tier.factor)}</Td>
+                        <Td className="min-w-28">
+                          <MeterBar
+                            value={effectiveBurn}
+                            max={meterMax}
+                            tone={tier.firing ? (tier.action === 'page' ? 'red' : 'amber') : 'green'}
+                            thresholdPct={thresholdPct}
+                            label={`Tier ${tier.tier} burn vs ${fmtBurn(tier.factor)} threshold`}
+                          />
+                        </Td>
+                        <Td>
+                          {tier.firing ? (
+                            <Badge tone={tier.action === 'page' ? 'red' : 'amber'}>Fires · {tier.action}</Badge>
+                          ) : (
+                            <Badge tone="green">Below threshold</Badge>
+                          )}
+                        </Td>
+                      </tr>
+                    )
+                  })}
                 </tbody>
-              </table>
+              </DataTable>
             </div>
             <dl className="mt-4">
               <Field label="Blast radius">{indicator.blast}</Field>
@@ -509,20 +654,68 @@ export function IncidentDetail({ id }: { id: string }) {
             )}
             {indicator.withoutEachExclusion && Object.keys(indicator.withoutEachExclusion).length > 0 && (
               <div className="mt-4 border-t border-slate-100 pt-3">
-                <p className="text-xs font-medium text-slate-600">Burn rate without each exclusion (R1 sensitivity)</p>
-                <div className="mt-2 flex flex-wrap gap-2">
-                  {Object.entries(indicator.withoutEachExclusion).map(([rule, burnVal]) => (
-                    <span key={rule} className="rounded border border-slate-200 bg-slate-50 px-2 py-1 font-mono text-xs text-slate-700">
-                      -{rule}: {fmtBurn(burnVal)} ({fmtInt(indicator.excluded[rule] ?? 0)} reqs)
-                    </span>
-                  ))}
-                </div>
+                <p className="text-xs font-medium text-slate-600">
+                  Burn rate without each exclusion (R1 sensitivity · current {fmtBurn(indicator.burn)})
+                </p>
+                {(() => {
+                  const entries = Object.entries(indicator.withoutEachExclusion).sort((a, b) => b[1] - a[1])
+                  const maxSens = Math.max(indicator.burn, ...entries.map(([, v]) => v), 1)
+                  return (
+                    <div className="mt-2 space-y-2 text-xs">
+                      {entries.map(([rule, burnVal]) => (
+                        <div key={rule} className="grid grid-cols-1 gap-1 sm:grid-cols-[11rem_1fr_9rem] sm:items-center sm:gap-3">
+                          <span className="truncate font-mono text-slate-700">-{rule}</span>
+                          <MeterBar
+                            value={burnVal}
+                            max={maxSens}
+                            tone={burnVal >= 14.4 ? 'red' : burnVal > indicator.burn * 1.1 ? 'amber' : 'sky'}
+                            thresholdPct={(indicator.burn / maxSens) * 100}
+                            label={`Burn rate without ${rule}`}
+                          />
+                          <span className="font-mono text-slate-700 sm:text-right">
+                            {fmtBurn(burnVal)} ({fmtInt(indicator.excluded[rule] ?? 0)} reqs)
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )
+                })()}
               </div>
             )}
           </Panel>
 
           <Panel id="cause" title="Cause" description="Attributed only when mechanism, timing and evidence agree.">
             <CausePanel attribution={attribution} />
+            {incident.operatorCorrection && (
+              <div className="mt-4 rounded-md border border-sky-200 bg-sky-50/70 p-3 text-xs text-sky-950">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge tone="sky">Operator correction active</Badge>
+                  {incident.operatorCorrection.actor && (
+                    <span className="text-slate-600">by {incident.operatorCorrection.actor}</span>
+                  )}
+                </div>
+                <dl className="mt-2 space-y-1">
+                  {incident.operatorCorrection.object_ref && (
+                    <div className="flex gap-2">
+                      <dt className="text-slate-500">Object:</dt>
+                      <dd className="font-mono">{incident.operatorCorrection.object_ref}</dd>
+                    </div>
+                  )}
+                  {incident.operatorCorrection.field && (
+                    <div className="flex gap-2">
+                      <dt className="text-slate-500">Field:</dt>
+                      <dd className="font-mono">{incident.operatorCorrection.field}</dd>
+                    </div>
+                  )}
+                  {incident.operatorCorrection.note && (
+                    <div className="flex gap-2">
+                      <dt className="text-slate-500">Note:</dt>
+                      <dd>{incident.operatorCorrection.note}</dd>
+                    </div>
+                  )}
+                </dl>
+              </div>
+            )}
             <div className="mt-4 border-t border-slate-200 pt-3">
               <p className="text-xs font-medium text-slate-700">Operator correction / override</p>
               <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
@@ -560,9 +753,14 @@ export function IncidentDetail({ id }: { id: string }) {
               {overrideError && (
                 <p role="alert" className="mt-2 text-xs text-red-700">{overrideError}</p>
               )}
+              {overrideSaved && (
+                <p aria-live="polite" className="mt-2 text-xs font-medium text-emerald-800">
+                  Operator correction saved.
+                </p>
+              )}
               <div className="mt-2">
                 <Button size="sm" variant="secondary" disabled={overrideMut.isPending} onClick={handleSaveOverride}>
-                  Save correction
+                  {overrideMut.isPending ? 'Saving…' : 'Save correction'}
                 </Button>
               </div>
             </div>
@@ -570,34 +768,32 @@ export function IncidentDetail({ id }: { id: string }) {
 
           <Panel id="trajectory" title="Agent Trajectory" description="Bounded loop steps (Observe → Plan → Act → Reflect) with guardrail decisions.">
             {incident.trajectory && incident.trajectory.length > 0 ? (
-              <div className="-m-4 overflow-x-auto">
-                <table className="min-w-full divide-y divide-slate-200 text-xs">
-                  <thead className="bg-slate-50">
-                    <tr>
-                      <Th>#</Th>
-                      <Th>Phase</Th>
-                      <Th>Tool</Th>
-                      <Th>Guardrail</Th>
-                      <Th>Rationale</Th>
+              <DataTable caption="Agent trajectory steps" minWidthClass="min-w-full" className="-m-4 text-xs">
+                <thead>
+                  <tr>
+                    <Th>#</Th>
+                    <Th>Phase</Th>
+                    <Th>Tool</Th>
+                    <Th>Guardrail</Th>
+                    <Th>Rationale</Th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E2E8F0]/60">
+                  {incident.trajectory.map((step) => (
+                    <tr key={step.step}>
+                      <Td className="font-mono">{step.step}</Td>
+                      <Td>{step.phase}</Td>
+                      <Td className="font-mono">{step.tool}</Td>
+                      <Td>
+                        <Badge tone={step.guardrail_decision === 'ALLOWED' ? 'green' : 'amber'}>
+                          {step.guardrail_decision}
+                        </Badge>
+                      </Td>
+                      <Td className="text-[#475569]">{step.reasoning_summary}</Td>
                     </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {incident.trajectory.map((step) => (
-                      <tr key={step.step}>
-                        <Td className="font-mono">{step.step}</Td>
-                        <Td>{step.phase}</Td>
-                        <Td className="font-mono">{step.tool}</Td>
-                        <Td>
-                          <Badge tone={step.guardrail_decision === 'ALLOWED' ? 'green' : 'amber'}>
-                            {step.guardrail_decision}
-                          </Badge>
-                        </Td>
-                        <Td className="text-slate-700">{step.reasoning_summary}</Td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                  ))}
+                </tbody>
+              </DataTable>
             ) : (
               <EmptyState>No trajectory steps recorded.</EmptyState>
             )}
@@ -617,42 +813,43 @@ export function IncidentDetail({ id }: { id: string }) {
             description="Normalised across git, gitops, k8s_audit, and feature_flag sources."
           >
             {incident.changes && incident.changes.length > 0 ? (
-              <div className="-m-4 overflow-x-auto">
-                <table className="min-w-full divide-y divide-slate-200 text-xs">
-                  <caption className="sr-only">Normalised change events across all 4 sources</caption>
-                  <thead className="bg-slate-50">
-                    <tr>
-                      <Th>Source</Th>
-                      <Th>Object</Th>
-                      <Th>Change</Th>
-                      <Th>Author</Th>
-                      <Th>Commit</Th>
-                      <Th>Time</Th>
+              <DataTable
+                caption="Normalised change events across all 4 sources"
+                minWidthClass="min-w-full"
+                className="-m-4 text-xs"
+              >
+                <thead>
+                  <tr>
+                    <Th>Source</Th>
+                    <Th>Object</Th>
+                    <Th>Change</Th>
+                    <Th>Author</Th>
+                    <Th>Commit</Th>
+                    <Th>Time</Th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E2E8F0]/60">
+                  {incident.changes.map((c) => (
+                    <tr key={c.id}>
+                      <Td className="whitespace-nowrap">
+                        <Badge tone={c.is_emergency ? 'amber' : 'neutral'}>{c.source}</Badge>
+                        {c.is_emergency && <span className="ml-1 text-[10px] font-semibold text-amber-800">EMERG</span>}
+                      </Td>
+                      <Td className="whitespace-nowrap font-mono">
+                        {c.object_kind}/{c.object_name}
+                      </Td>
+                      <Td className="font-mono text-[#475569]">
+                        {c.field}: {c.previous_value} → {c.current_value}
+                      </Td>
+                      <Td className="whitespace-nowrap text-[#64748B]">{c.author}</Td>
+                      <Td className="whitespace-nowrap font-mono text-[#64748B]">{c.commit_sha.slice(0, 7)}</Td>
+                      <Td className="whitespace-nowrap text-[#64748B]">
+                        <span title={fmtUtc(c.committed_at)}>{fmtLocal(c.committed_at)}</span>
+                      </Td>
                     </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {incident.changes.map((c) => (
-                      <tr key={c.id}>
-                        <Td className="whitespace-nowrap">
-                          <Badge tone={c.is_emergency ? 'amber' : 'neutral'}>{c.source}</Badge>
-                          {c.is_emergency && <span className="ml-1 text-[10px] font-semibold text-amber-800">EMERG</span>}
-                        </Td>
-                        <Td className="whitespace-nowrap font-mono">
-                          {c.object_kind}/{c.object_name}
-                        </Td>
-                        <Td className="font-mono text-slate-700">
-                          {c.field}: {c.previous_value} → {c.current_value}
-                        </Td>
-                        <Td className="whitespace-nowrap text-slate-600">{c.author}</Td>
-                        <Td className="whitespace-nowrap font-mono text-slate-600">{c.commit_sha.slice(0, 7)}</Td>
-                        <Td className="whitespace-nowrap text-slate-500">
-                          <span title={fmtUtc(c.committed_at)}>{fmtLocal(c.committed_at)}</span>
-                        </Td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                  ))}
+                </tbody>
+              </DataTable>
             ) : (
               <EmptyState>No change events recorded for this incident window.</EmptyState>
             )}
@@ -685,7 +882,7 @@ export function IncidentDetail({ id }: { id: string }) {
           </Panel>
         </div>
 
-        <aside className="space-y-6">
+        <aside className="space-y-6 lg:sticky lg:top-16 lg:self-start">
           {(incident.injectionHits?.length || incident.guardrailBlock || incident.fallbackReason) && (
             <Panel id="guardrails" title="AI & Guardrail Defense">
               <div className="space-y-2 text-xs">
@@ -727,16 +924,27 @@ export function IncidentDetail({ id }: { id: string }) {
                 </select>
               </label>
               <div className="flex flex-wrap items-center gap-1 text-[11px]">
-                <Badge tone={incident.approvalGranted ? 'green' : 'neutral'}>1. Approve</Badge>
-                <span className="text-slate-400">→</span>
-                <Badge tone={incident.remediationResult ? 'green' : 'neutral'}>2. Execute</Badge>
-                <span className="text-slate-400">→</span>
-                <Badge tone={incident.verified?.cause_reverted && incident.verified?.symptom_cleared ? 'green' : 'neutral'}>
+                <Badge tone={incident.approvalGranted ? 'green' : currentStep === 'approve' ? 'blue' : 'neutral'}>
+                  1. Approve
+                </Badge>
+                <span className="text-[#94A3B8]">→</span>
+                <Badge tone={isExecuted ? 'green' : currentStep === 'execute' ? 'blue' : 'neutral'}>
+                  2. Execute
+                </Badge>
+                <span className="text-[#94A3B8]">→</span>
+                <Badge tone={isVerified ? 'green' : currentStep === 'verify' ? 'blue' : 'neutral'}>
                   3. Verify
                 </Badge>
-                <span className="text-slate-400">→</span>
-                <Badge tone={incident.status === 'RESOLVED' ? 'green' : 'neutral'}>4. Close</Badge>
+                <span className="text-[#94A3B8]">→</span>
+                <Badge tone={isResolved ? 'green' : currentStep === 'close' ? 'blue' : 'neutral'}>
+                  4. Close
+                </Badge>
               </div>
+              {isReadOnlyAutonomy && !isResolved && (
+                <div role="status" className="rounded border border-amber-300 bg-amber-50 p-2.5 text-xs text-amber-950">
+                  Autonomy is set to <span className="font-mono font-semibold">L0</span> (observe only). Switch to <span className="font-mono">L1–L3</span> to execute remediation.
+                </div>
+              )}
               {approvalBlock && (
                 <div role="alert" className="rounded border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
                   <p className="font-mono font-semibold">Approval blocked · {approvalBlock.code}</p>
@@ -780,24 +988,39 @@ export function IncidentDetail({ id }: { id: string }) {
                     New key
                   </Button>
                 </div>
+                <p className="text-[11px] text-slate-500">
+                  Re-clicking Execute with the same key tests idempotent replay (200) without re-applying changes.
+                </p>
               </div>
               <div className="flex flex-wrap gap-2">
                 <Button
+                  variant={currentStep === 'approve' ? 'primary' : 'secondary'}
                   disabled={
                     approveMut.isPending ||
-                    incident.approvalGranted ||
-                    incident.status === 'RESOLVED' ||
+                    Boolean(incident.approvalGranted) ||
+                    isResolved ||
                     Boolean(approvalBlock)
                   }
+                  title={approvalBlock ? approvalBlock.message : undefined}
                   onClick={() => approveMut.mutate()}
                 >
-                  {incident.approvalGranted ? 'Approved' : 'Approve'}
+                  {approveMut.isPending ? 'Approving…' : incident.approvalGranted ? 'Approved' : 'Approve'}
                 </Button>
                 <Button
-                  disabled={executeMut.isPending || incident.status === 'RESOLVED'}
+                  variant={currentStep === 'execute' ? 'primary' : 'secondary'}
+                  disabled={executeMut.isPending || !canExecute}
+                  title={
+                    isResolved
+                      ? 'Incident already resolved'
+                      : isReadOnlyAutonomy
+                        ? `Autonomy ${autonomyLevel} cannot execute`
+                        : !incident.approvalGranted && autonomyLevel !== 'L3'
+                          ? 'Approve remediation first'
+                          : undefined
+                  }
                   onClick={() => executeMut.mutate()}
                 >
-                  Execute
+                  {executeMut.isPending ? 'Executing…' : isExecuted ? 'Replay Execute' : 'Execute'}
                 </Button>
               </div>
               {incident.remediationResult && (
@@ -807,10 +1030,14 @@ export function IncidentDetail({ id }: { id: string }) {
               )}
               <div className="space-y-2 border-t border-slate-200 pt-3 text-xs">
                 <p className="font-medium text-slate-700">Two-stage verification</p>
+                {!isExecuted && !isResolved && (
+                  <p className="text-[11px] text-slate-500">Execute remediation before verifying recovery.</p>
+                )}
                 <label className="flex items-center gap-2 text-slate-700">
                   <input
                     type="checkbox"
                     checked={causeReverted}
+                    disabled={!canVerify}
                     onChange={(e) => setCauseReverted(e.target.checked)}
                   />
                   Cause reverted
@@ -819,30 +1046,42 @@ export function IncidentDetail({ id }: { id: string }) {
                   <input
                     type="checkbox"
                     checked={symptomCleared}
+                    disabled={!canVerify}
                     onChange={(e) => setSymptomCleared(e.target.checked)}
                   />
                   Symptom cleared
                 </label>
+                {isVerified && !isResolved && (
+                  <p className="font-medium text-emerald-800">Verified: cause reverted &amp; symptom cleared.</p>
+                )}
                 <div className="flex flex-wrap gap-2 pt-1">
                   <Button
-                    variant="secondary"
-                    disabled={verifyMut.isPending || incident.status === 'RESOLVED'}
+                    variant={currentStep === 'verify' ? 'primary' : 'secondary'}
+                    disabled={verifyMut.isPending || !canVerify}
+                    title={!isExecuted ? 'Execute remediation first' : undefined}
                     onClick={() => verifyMut.mutate()}
                   >
-                    Verify recovery
+                    {verifyMut.isPending ? 'Verifying…' : 'Verify recovery'}
                   </Button>
                   <Button
-                    disabled={closeMut.isPending || incident.status === 'RESOLVED'}
+                    variant={currentStep === 'close' ? 'primary' : 'secondary'}
+                    disabled={closeMut.isPending || !canClose}
+                    title={!canClose && !isResolved ? 'Complete two-stage verification first' : undefined}
                     onClick={() => closeMut.mutate()}
                   >
-                    {incident.status === 'RESOLVED' ? 'Closed' : 'Close incident'}
+                    {closeMut.isPending ? 'Closing…' : isResolved ? 'Closed' : 'Close incident'}
                   </Button>
                 </div>
               </div>
               <div className="space-y-2 border-t border-slate-200 pt-3">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-medium text-slate-700">Post-Incident Review (R14)</span>
-                  <Button size="sm" variant="secondary" disabled={pirLoading} onClick={() => void handleGeneratePir()}>
+                  <Button
+                    size="sm"
+                    variant={currentStep === 'pir' && !pirMarkdown ? 'primary' : 'secondary'}
+                    disabled={pirLoading}
+                    onClick={() => void handleGeneratePir()}
+                  >
                     {pirLoading ? 'Generating…' : pirMarkdown ? 'Refresh PIR' : 'Generate PIR'}
                   </Button>
                 </div>

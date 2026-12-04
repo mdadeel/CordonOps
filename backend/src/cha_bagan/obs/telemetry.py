@@ -23,6 +23,7 @@ class SelfTelemetry:
     spans: list[SelfSpan] = field(default_factory=list)
     last_heartbeat_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
     degraded_reasons: list[str] = field(default_factory=list)
+    heartbeat_timeout_seconds: int = 60
 
     def record_span(self, name: str, kind: str, *, status: str = "OK", duration_ms: int = 1) -> None:
         now = datetime.now(UTC).isoformat()
@@ -67,8 +68,14 @@ class SelfTelemetry:
         queue_age_seconds: int = 0,
         self_heal_reverts: int = 0,
     ) -> dict[str, Any]:
+        try:
+            heartbeat = datetime.fromisoformat(self.last_heartbeat_at)
+            age = (datetime.now(UTC) - heartbeat).total_seconds()
+            heartbeat_status = "alive" if 0 <= age <= self.heartbeat_timeout_seconds else "stale"
+        except (TypeError, ValueError):
+            heartbeat_status = "unknown"
         return {
-            "dead_mans_switch": {"status": "alive", "last_heartbeat_at": self.last_heartbeat_at},
+            "dead_mans_switch": {"status": heartbeat_status, "last_heartbeat_at": self.last_heartbeat_at},
             "degraded_mode": bool(self.degraded_reasons),
             "degraded_reasons": list(self.degraded_reasons),
             "alerts": self.evaluate_alerts(

@@ -53,7 +53,7 @@ export default function App() {
 
   if (path === '/') {
     return (
-      <Suspense fallback={<div className="min-h-screen bg-[#0b100c]" />}>
+      <Suspense fallback={<div className="min-h-screen bg-[#F5F7FA]" />}>
         <LandingPage />
       </Suspense>
     )

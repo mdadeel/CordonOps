@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime, timedelta
 
 import httpx
 
@@ -67,7 +70,7 @@ class LokiLogs:
             resp.raise_for_status()
             streams = resp.json().get("data", {}).get("result", [])
             lines: list[LogLine] = []
-            for idx, stream in enumerate(streams, start=1):
+            for stream in streams:
                 meta = stream.get("stream") or {}
                 for ts_ns, msg in stream.get("values") or []:
                     flag = meta.get("response_flags")
@@ -75,8 +78,8 @@ class LokiLogs:
                         continue
                     lines.append(
                         LogLine(
-                            id=f"LOKI-{idx:03d}",
-                            timestamp=to_utc(window.start),
+                            id="LOKI-" + hashlib.sha256(json.dumps([meta, ts_ns, msg], sort_keys=True).encode()).hexdigest()[:24],
+                            timestamp=datetime.fromtimestamp(int(ts_ns) // 1_000_000_000, UTC) + timedelta(microseconds=(int(ts_ns) % 1_000_000_000) // 1000),
                             service=service,
                             level=str(meta.get("level", "INFO")),
                             message=str(msg),

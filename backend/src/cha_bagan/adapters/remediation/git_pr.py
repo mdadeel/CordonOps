@@ -32,7 +32,7 @@ class GitPRSagaRemediation:
         actor: str,
         fail_at_step: str | None = None,
     ) -> dict[str, Any]:
-        """Run forward Saga steps; on failure, run reverse compensations."""
+        """Simulate Saga steps only; this does not perform Git, approval, CI or sync."""
         pr_id = f"PR-{uuid.uuid4().hex[:6].upper()}"
         completed: list[str] = []
         steps: list[dict[str, Any]] = []
@@ -55,6 +55,7 @@ class GitPRSagaRemediation:
                 return {
                     "ok": False,
                     "adapter": "git_pr_saga",
+                    "simulation_only": True,
                     "pr_id": pr_id,
                     "failed_step": step_name,
                     "steps": steps,
@@ -63,6 +64,6 @@ class GitPRSagaRemediation:
             completed.append(step_name)
             steps.append({"step": step_name, "status": "completed", **payload})
 
-        record = {"ok": True, "adapter": "git_pr_saga", "pr_id": pr_id, "steps": steps, "compensated": []}
+        record = {"ok": True, "simulation_only": True, "adapter": "git_pr_saga", "pr_id": pr_id, "steps": steps, "compensated": []}
         self.applied_prs.append(record)
         return record

@@ -21,6 +21,7 @@ def test_git_pr_saga_forward_and_reverse_compensation() -> None:
         actor="sre",
     )
     assert ok["ok"] is True
+    assert ok["simulation_only"] is True
     assert len(ok["steps"]) == 3
 
     failed = saga.execute_saga(
