@@ -5,11 +5,13 @@ import {
   approveIncident,
   closeIncident,
   executeIncident,
+  getIncidentPir,
   overrideIncident,
   setAutonomy,
   verifyIncident,
 } from '../api/client'
 import { useApprovals, useAuditLogs, useIncident, useSample } from '../api/queries'
+import { useActiveRole } from '../lib/role'
 import {
   Badge,
   Button,
@@ -27,6 +29,29 @@ import {
 import { fmtBurn, fmtInt, fmtLocal, fmtPct, fmtUtc } from '../lib/format'
 import { EVIDENCE_KIND_LABEL, guardLabel, modeLabel } from '../lib/labels'
 import type { Attribution, Chain, Incident } from '../types'
+
+function approvalBlockReason(
+  incident: Incident,
+  chain: Chain | null,
+): { code: string; message: string } | null {
+  if (
+    chain?.outcome === 'refused' &&
+    chain.code !== 'APPROVAL_REQUIRED' &&
+    chain.code !== 'HELD_FOR_APPROVAL'
+  ) {
+    return {
+      code: chain.code || 'SAFETY_GATE_BLOCKED',
+      message: chain.text || 'A safety guard refused this remediation.',
+    }
+  }
+  if (incident.status !== 'RESOLVED' && incident.attribution?.status !== 'attributed') {
+    return {
+      code: 'INSUFFICIENT_EVIDENCE',
+      message: 'Cannot approve remediation without a burning incident and an attributed cause.',
+    }
+  }
+  return null
+}
 
 function nextStep(incident: Incident, chain: Chain | null, retryAt: string | null): string {
   if (chain?.outcome === 'refused') {
@@ -70,6 +95,26 @@ function CausePanel({ attribution }: { attribution: Attribution | null }) {
             {modeLabel(attribution.mode)}. {attribution.note}
           </Field>
         )}
+        {attribution.gaps && attribution.gaps.length > 0 && (
+          <div>
+            <h3 className="text-xs font-medium uppercase tracking-wide text-slate-500">Telemetry gaps</h3>
+            <ul className="mt-1 list-disc space-y-1 pl-5 text-xs text-slate-700">
+              {attribution.gaps.map((gap, i) => (
+                <li key={`${gap.source}-${i}`}>
+                  <span className="font-mono font-medium">{gap.source}</span>: {gap.detail}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {attribution.sourcesSearched && attribution.sourcesSearched.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-600">
+            <span>Sources searched:</span>
+            {attribution.sourcesSearched.map((src) => (
+              <Badge key={src}>{src}</Badge>
+            ))}
+          </div>
+        )}
       </div>
     )
   }
@@ -98,6 +143,26 @@ function CausePanel({ attribution }: { attribution: Attribution | null }) {
       </dl>
       {attribution.narrative && (
         <p className="rounded bg-slate-50 p-3 text-sm text-slate-800">{attribution.narrative}</p>
+      )}
+      {attribution.sourcesSearched && attribution.sourcesSearched.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-600">
+          <span>Sources searched:</span>
+          {attribution.sourcesSearched.map((src) => (
+            <Badge key={src}>{src}</Badge>
+          ))}
+        </div>
+      )}
+      {attribution.gaps && attribution.gaps.length > 0 && (
+        <div>
+          <h3 className="text-xs font-medium uppercase tracking-wide text-slate-500">Telemetry gaps</h3>
+          <ul className="mt-1 list-disc space-y-1 pl-5 text-xs text-slate-700">
+            {attribution.gaps.map((gap, i) => (
+              <li key={`${gap.source}-${i}`}>
+                <span className="font-mono font-medium">{gap.source}</span>: {gap.detail}
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
       {attribution.ruledOut.length > 0 && (
         <div>
@@ -211,7 +276,8 @@ export function IncidentDetail({ id }: { id: string }) {
   const { data: sample } = useSample()
   const { data: auditEvents } = useAuditLogs(50)
 
-  const [idemKey] = useState(() => `exec-${id}-${Date.now()}`)
+  const [idemKey, setIdemKey] = useState(() => `exec-${id}-${Date.now()}`)
+  const { role: actor } = useActiveRole()
   const [causeReverted, setCauseReverted] = useState(true)
   const [symptomCleared, setSymptomCleared] = useState(true)
   const [conflict, setConflict] = useState<{ code: string; message: string } | null>(null)
@@ -219,12 +285,19 @@ export function IncidentDetail({ id }: { id: string }) {
   const [editObj, setEditObj] = useState('')
   const [editField, setEditField] = useState('')
   const [editNote, setEditNote] = useState('')
+  const [overrideError, setOverrideError] = useState<string | null>(null)
+  const [pirMarkdown, setPirMarkdown] = useState<string | null>(null)
+  const [pirLoading, setPirLoading] = useState(false)
+  const [pirCopied, setPirCopied] = useState(false)
 
   const invalidate = () => {
     void qc.invalidateQueries({ queryKey: ['incident', id] })
     void qc.invalidateQueries({ queryKey: ['incidents'] })
     void qc.invalidateQueries({ queryKey: ['approvals'] })
     void qc.invalidateQueries({ queryKey: ['audit-logs'] })
+    void qc.invalidateQueries({ queryKey: ['obs-health'] })
+    void qc.invalidateQueries({ queryKey: ['calibration'] })
+    void qc.invalidateQueries({ queryKey: ['notifications'] })
   }
 
   const onActionError = (err: unknown) => {
@@ -236,16 +309,23 @@ export function IncidentDetail({ id }: { id: string }) {
   }
 
   const approveMut = useMutation({
-    mutationFn: () => approveIncident(id),
+    mutationFn: () => approveIncident(id, actor),
     onSuccess: () => {
       setConflict(null)
       invalidate()
     },
-    onError: onActionError,
+    onError: (err) => {
+      onActionError(err)
+      if (err instanceof ApiError && err.status === 409) {
+        void qc.invalidateQueries({ queryKey: ['incident', id] })
+        void qc.invalidateQueries({ queryKey: ['incidents'] })
+        void qc.invalidateQueries({ queryKey: ['approvals'] })
+      }
+    },
   })
 
   const executeMut = useMutation({
-    mutationFn: () => executeIncident(id, idemKey),
+    mutationFn: () => executeIncident(id, idemKey, actor),
     onSuccess: (res) => {
       setConflict(null)
       setReplayNote(res.replayed ? `Idempotent replay (200) — key ${idemKey} already executed once.` : `Executed cleanly (key ${idemKey}).`)
@@ -255,7 +335,7 @@ export function IncidentDetail({ id }: { id: string }) {
   })
 
   const verifyMut = useMutation({
-    mutationFn: () => verifyIncident(id, { cause_reverted: causeReverted, symptom_cleared: symptomCleared }),
+    mutationFn: () => verifyIncident(id, { cause_reverted: causeReverted, symptom_cleared: symptomCleared, actor }),
     onSuccess: () => {
       setConflict(null)
       invalidate()
@@ -264,7 +344,7 @@ export function IncidentDetail({ id }: { id: string }) {
   })
 
   const closeMut = useMutation({
-    mutationFn: () => closeIncident(id),
+    mutationFn: () => closeIncident(id, actor),
     onSuccess: () => {
       setConflict(null)
       invalidate()
@@ -273,24 +353,52 @@ export function IncidentDetail({ id }: { id: string }) {
   })
 
   const autonomyMut = useMutation({
-    mutationFn: (level: 'L0' | 'L1' | 'L2' | 'L3') => setAutonomy(id, level),
-    onSuccess: () => invalidate(),
+    mutationFn: (level: 'L0' | 'L1' | 'L2' | 'L3') => setAutonomy(id, level, actor),
+    onSuccess: () => {
+      setConflict(null)
+      invalidate()
+    },
     onError: onActionError,
   })
 
   const overrideMut = useMutation({
     mutationFn: () =>
       overrideIncident(id, {
-        object_ref: editObj || undefined,
-        field: editField || undefined,
-        note: editNote,
+        object_ref: editObj.trim() || undefined,
+        field: editField.trim() || undefined,
+        note: editNote.trim(),
+        actor,
       }),
     onSuccess: () => {
+      setOverrideError(null)
+      setConflict(null)
       setEditNote('')
       invalidate()
     },
     onError: onActionError,
   })
+
+  const handleSaveOverride = () => {
+    if (!editObj.trim() && !editField.trim() && !editNote.trim()) {
+      setOverrideError('Enter an object, field, or correction note before saving.')
+      return
+    }
+    setOverrideError(null)
+    overrideMut.mutate()
+  }
+
+  const handleGeneratePir = async () => {
+    setPirLoading(true)
+    setPirCopied(false)
+    try {
+      const res = await getIncidentPir(id)
+      setPirMarkdown(res.markdown)
+    } catch (err) {
+      onActionError(err)
+    } finally {
+      setPirLoading(false)
+    }
+  }
 
   if (isPending) return <EmptyState>Loading incident…</EmptyState>
   if (isError) return <EmptyState>The incident could not be loaded.</EmptyState>
@@ -306,6 +414,7 @@ export function IncidentDetail({ id }: { id: string }) {
   const { indicator, chain, attribution } = incident
   const approval = approvals?.find((item) => item.incidentId === incident.id) ?? null
   const retryAt = approval?.retryAt ?? null
+  const approvalBlock = approvalBlockReason(incident, chain)
 
   return (
     <div className="space-y-6">
@@ -374,10 +483,42 @@ export function IncidentDetail({ id }: { id: string }) {
             <dl className="mt-4">
               <Field label="Blast radius">{indicator.blast}</Field>
               {indicator.pod && <Field label="Pod">{indicator.pod}</Field>}
+              {indicator.latencyP99Ms !== null && indicator.latencyP99Ms !== undefined && (
+                <Field label="Latency P99">
+                  <Mono>{indicator.latencyP99Ms.toFixed(1)} ms</Mono>
+                </Field>
+              )}
+              {indicator.budgetingMethod && (
+                <Field label="Budget method">
+                  <Mono>{indicator.budgetingMethod}</Mono>
+                </Field>
+              )}
               <Field label="Naive rate">
                 {fmtBurn(indicator.naive)} over all requests, no long-window check
               </Field>
             </dl>
+            {(indicator.lowTrafficSuppressed || (indicator.dataQualityFlags && indicator.dataQualityFlags.length > 0)) && (
+              <div className="mt-3 flex flex-wrap gap-2">
+                {indicator.lowTrafficSuppressed && (
+                  <Badge tone="sky">Low-traffic guard suppressed paging</Badge>
+                )}
+                {(indicator.dataQualityFlags ?? []).map((flag) => (
+                  <Badge key={flag} tone="amber">Data quality: {flag}</Badge>
+                ))}
+              </div>
+            )}
+            {indicator.withoutEachExclusion && Object.keys(indicator.withoutEachExclusion).length > 0 && (
+              <div className="mt-4 border-t border-slate-100 pt-3">
+                <p className="text-xs font-medium text-slate-600">Burn rate without each exclusion (R1 sensitivity)</p>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {Object.entries(indicator.withoutEachExclusion).map(([rule, burnVal]) => (
+                    <span key={rule} className="rounded border border-slate-200 bg-slate-50 px-2 py-1 font-mono text-xs text-slate-700">
+                      -{rule}: {fmtBurn(burnVal)} ({fmtInt(indicator.excluded[rule] ?? 0)} reqs)
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
           </Panel>
 
           <Panel id="cause" title="Cause" description="Attributed only when mechanism, timing and evidence agree.">
@@ -385,30 +526,42 @@ export function IncidentDetail({ id }: { id: string }) {
             <div className="mt-4 border-t border-slate-200 pt-3">
               <p className="text-xs font-medium text-slate-700">Operator correction / override</p>
               <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
-                <input
-                  type="text"
-                  placeholder="Object (e.g. DestinationRule/...)"
-                  value={editObj}
-                  onChange={(e) => setEditObj(e.target.value)}
-                  className="rounded border border-slate-300 px-2 py-1 text-xs"
-                />
-                <input
-                  type="text"
-                  placeholder="Field"
-                  value={editField}
-                  onChange={(e) => setEditField(e.target.value)}
-                  className="rounded border border-slate-300 px-2 py-1 text-xs"
-                />
-                <input
-                  type="text"
-                  placeholder="Correction note"
-                  value={editNote}
-                  onChange={(e) => setEditNote(e.target.value)}
-                  className="rounded border border-slate-300 px-2 py-1 text-xs"
-                />
+                <label className="block text-xs text-slate-600">
+                  <span>Target object</span>
+                  <input
+                    type="text"
+                    placeholder="DestinationRule/ledger-service"
+                    value={editObj}
+                    onChange={(e) => setEditObj(e.target.value)}
+                    className="mt-1 w-full rounded border border-slate-300 px-2 py-1 text-xs text-slate-900"
+                  />
+                </label>
+                <label className="block text-xs text-slate-600">
+                  <span>Config field</span>
+                  <input
+                    type="text"
+                    placeholder="maxConnections"
+                    value={editField}
+                    onChange={(e) => setEditField(e.target.value)}
+                    className="mt-1 w-full rounded border border-slate-300 px-2 py-1 text-xs text-slate-900"
+                  />
+                </label>
+                <label className="block text-xs text-slate-600">
+                  <span>Correction note</span>
+                  <input
+                    type="text"
+                    placeholder="Reason for override"
+                    value={editNote}
+                    onChange={(e) => setEditNote(e.target.value)}
+                    className="mt-1 w-full rounded border border-slate-300 px-2 py-1 text-xs text-slate-900"
+                  />
+                </label>
               </div>
+              {overrideError && (
+                <p role="alert" className="mt-2 text-xs text-red-700">{overrideError}</p>
+              )}
               <div className="mt-2">
-                <Button disabled={overrideMut.isPending} onClick={() => overrideMut.mutate()}>
+                <Button size="sm" variant="secondary" disabled={overrideMut.isPending} onClick={handleSaveOverride}>
                   Save correction
                 </Button>
               </div>
@@ -456,6 +609,53 @@ export function IncidentDetail({ id }: { id: string }) {
 
           <Panel id="evidence" title="Evidence" description="Each cause claim links to the records it used.">
             <EvidencePanel attribution={attribution} />
+          </Panel>
+
+          <Panel
+            id="changes"
+            title="All change events"
+            description="Normalised across git, gitops, k8s_audit, and feature_flag sources."
+          >
+            {incident.changes && incident.changes.length > 0 ? (
+              <div className="-m-4 overflow-x-auto">
+                <table className="min-w-full divide-y divide-slate-200 text-xs">
+                  <caption className="sr-only">Normalised change events across all 4 sources</caption>
+                  <thead className="bg-slate-50">
+                    <tr>
+                      <Th>Source</Th>
+                      <Th>Object</Th>
+                      <Th>Change</Th>
+                      <Th>Author</Th>
+                      <Th>Commit</Th>
+                      <Th>Time</Th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {incident.changes.map((c) => (
+                      <tr key={c.id}>
+                        <Td className="whitespace-nowrap">
+                          <Badge tone={c.is_emergency ? 'amber' : 'neutral'}>{c.source}</Badge>
+                          {c.is_emergency && <span className="ml-1 text-[10px] font-semibold text-amber-800">EMERG</span>}
+                        </Td>
+                        <Td className="whitespace-nowrap font-mono">
+                          {c.object_kind}/{c.object_name}
+                        </Td>
+                        <Td className="font-mono text-slate-700">
+                          {c.field}: {c.previous_value} → {c.current_value}
+                        </Td>
+                        <Td className="whitespace-nowrap text-slate-600">{c.author}</Td>
+                        <Td className="whitespace-nowrap font-mono text-slate-600">{c.commit_sha.slice(0, 7)}</Td>
+                        <Td className="whitespace-nowrap text-slate-500">
+                          <span title={fmtUtc(c.committed_at)}>{fmtLocal(c.committed_at)}</span>
+                        </Td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <EmptyState>No change events recorded for this incident window.</EmptyState>
+            )}
           </Panel>
 
           <Panel id="audit" title="Audit record">
@@ -526,14 +726,31 @@ export function IncidentDetail({ id }: { id: string }) {
                   <option value="L3">L3 · Act within guardrails</option>
                 </select>
               </label>
+              <div className="flex flex-wrap items-center gap-1 text-[11px]">
+                <Badge tone={incident.approvalGranted ? 'green' : 'neutral'}>1. Approve</Badge>
+                <span className="text-slate-400">→</span>
+                <Badge tone={incident.remediationResult ? 'green' : 'neutral'}>2. Execute</Badge>
+                <span className="text-slate-400">→</span>
+                <Badge tone={incident.verified?.cause_reverted && incident.verified?.symptom_cleared ? 'green' : 'neutral'}>
+                  3. Verify
+                </Badge>
+                <span className="text-slate-400">→</span>
+                <Badge tone={incident.status === 'RESOLVED' ? 'green' : 'neutral'}>4. Close</Badge>
+              </div>
+              {approvalBlock && (
+                <div role="alert" className="rounded border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
+                  <p className="font-mono font-semibold">Approval blocked · {approvalBlock.code}</p>
+                  <p className="mt-1">{approvalBlock.message}</p>
+                </div>
+              )}
               {conflict && (
-                <div className="rounded border border-red-300 bg-red-50 p-3 text-xs text-red-900">
-                  <p className="font-mono font-semibold">409 {conflict.code}</p>
+                <div role="alert" className="rounded border border-red-300 bg-red-50 p-3 text-xs text-red-900">
+                  <p className="font-mono font-semibold">{conflict.code}</p>
                   <p className="mt-1">{conflict.message}</p>
                 </div>
               )}
               {replayNote && (
-                <div className="rounded border border-sky-200 bg-sky-50 p-2.5 text-xs text-sky-900">
+                <div aria-live="polite" className="rounded border border-sky-200 bg-sky-50 p-2.5 text-xs text-sky-900">
                   {replayNote}
                 </div>
               )}
@@ -543,20 +760,51 @@ export function IncidentDetail({ id }: { id: string }) {
                   <Field label="Target">{approval.target}</Field>
                 </dl>
               )}
+              <div className="space-y-1">
+                <label htmlFor="exec-idem-key" className="block text-xs font-medium text-slate-700">
+                  Idempotency key
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    id="exec-idem-key"
+                    type="text"
+                    value={idemKey}
+                    onChange={(e) => setIdemKey(e.target.value)}
+                    className="min-w-0 flex-1 rounded border border-slate-300 px-2 py-1 font-mono text-[11px] text-slate-900"
+                  />
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => setIdemKey(`exec-${id}-${Date.now()}`)}
+                  >
+                    New key
+                  </Button>
+                </div>
+              </div>
               <div className="flex flex-wrap gap-2">
                 <Button
-                  disabled={approveMut.isPending || incident.approvalGranted}
+                  disabled={
+                    approveMut.isPending ||
+                    incident.approvalGranted ||
+                    incident.status === 'RESOLVED' ||
+                    Boolean(approvalBlock)
+                  }
                   onClick={() => approveMut.mutate()}
                 >
                   {incident.approvalGranted ? 'Approved' : 'Approve'}
                 </Button>
                 <Button
-                  disabled={executeMut.isPending}
+                  disabled={executeMut.isPending || incident.status === 'RESOLVED'}
                   onClick={() => executeMut.mutate()}
                 >
                   Execute
                 </Button>
               </div>
+              {incident.remediationResult && (
+                <pre className="max-h-36 overflow-auto rounded bg-slate-900 p-2.5 font-mono text-[11px] text-slate-100">
+                  {JSON.stringify(incident.remediationResult, null, 2)}
+                </pre>
+              )}
               <div className="space-y-2 border-t border-slate-200 pt-3 text-xs">
                 <p className="font-medium text-slate-700">Two-stage verification</p>
                 <label className="flex items-center gap-2 text-slate-700">
@@ -577,7 +825,8 @@ export function IncidentDetail({ id }: { id: string }) {
                 </label>
                 <div className="flex flex-wrap gap-2 pt-1">
                   <Button
-                    disabled={verifyMut.isPending}
+                    variant="secondary"
+                    disabled={verifyMut.isPending || incident.status === 'RESOLVED'}
                     onClick={() => verifyMut.mutate()}
                   >
                     Verify recovery
@@ -590,6 +839,30 @@ export function IncidentDetail({ id }: { id: string }) {
                   </Button>
                 </div>
               </div>
+              <div className="space-y-2 border-t border-slate-200 pt-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-slate-700">Post-Incident Review (R14)</span>
+                  <Button size="sm" variant="secondary" disabled={pirLoading} onClick={() => void handleGeneratePir()}>
+                    {pirLoading ? 'Generating…' : pirMarkdown ? 'Refresh PIR' : 'Generate PIR'}
+                  </Button>
+                </div>
+                {pirMarkdown && (
+                  <div className="space-y-1.5">
+                    <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded bg-slate-900 p-2.5 font-mono text-[11px] text-slate-100">
+                      {pirMarkdown}
+                    </pre>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => {
+                        void navigator.clipboard.writeText(pirMarkdown).then(() => setPirCopied(true))
+                      }}
+                    >
+                      {pirCopied ? 'Copied Markdown' : 'Copy Markdown'}
+                    </Button>
+                  </div>
+                )}
+              </div>
             </div>
           </Panel>
 
@@ -598,9 +871,20 @@ export function IncidentDetail({ id }: { id: string }) {
               <Field label="Incident">
                 <Mono>{incident.id}</Mono>
               </Field>
-              <Field label="Objective">{sample ? fmtPct(sample.objective, 1) : '—'}</Field>
-              <Field label="Window">02:00–02:05 BDT</Field>
+              <Field label="Objective">
+                {incident.indicator.objective !== undefined
+                  ? fmtPct(incident.indicator.objective, 1)
+                  : sample
+                    ? fmtPct(sample.objective, 1)
+                    : '—'}
+              </Field>
+              <Field label="Window">
+                {incident.window
+                  ? `${fmtLocal(incident.window.start)}–${fmtLocal(incident.window.end)}`
+                  : '—'}
+              </Field>
               <Field label="Detected">{fmtLocal(incident.detectedAt)}</Field>
+              {incident.reasoningMode && <Field label="Reasoning">{incident.reasoningMode}</Field>}
             </dl>
           </Panel>
         </aside>

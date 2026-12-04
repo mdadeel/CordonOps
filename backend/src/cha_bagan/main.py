@@ -13,8 +13,8 @@ from pydantic import BaseModel
 
 from cha_bagan.adapters.clock import SystemClock
 from cha_bagan.adapters.notify.inapp import InAppNotification
-from cha_bagan.adapters.persistence.sqlite import SqliteStore
 from cha_bagan.adapters.remediation.simulated import SimulatedClusterRemediation
+from cha_bagan.api import service
 from cha_bagan.api.chanin_extras import router as chanin_router
 from cha_bagan.api.routes import router as api_router
 from cha_bagan.core.domain import HistoryEvent
@@ -41,12 +41,10 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-app.include_router(api_router, prefix="/api")
-
-_DB_PATH = os.getenv("CHA_BAGAN_DB", "/tmp/cha_bagan.db" if os.getenv("VERCEL") else "cha_bagan.db")
+_DB_PATH = service._db_path()
 _FIXTURES_DIR = Path(__file__).resolve().parents[3] / "fixtures" / "corrected"
 
-store = SqliteStore(_DB_PATH)
+store = service.get_store()
 clock = SystemClock()
 remediation = SimulatedClusterRemediation()
 notifier = InAppNotification()
@@ -85,14 +83,26 @@ def get_adapter_config() -> dict[str, str]:
 
 @app.get("/health")
 def health() -> dict[str, str]:
-    """Liveness probe for load balancer and container orchestration."""
+    """Liveness probe verifying SQLite/Turso DB connectivity for LB and container orchestration."""
+    try:
+        db = store.ping()
+        if not db.get("ok"):
+            raise HTTPException(status_code=503, detail="Database health check failed")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Database unreachable: {exc}") from exc
     return {"status": "ok"}
 
 
 @app.get("/ready")
 def ready() -> dict[str, object]:
-    """Readiness probe reporting active adapter wiring."""
-    return {"status": "ready", "adapters": get_adapter_config()}
+    """Readiness probe reporting DB connectivity and active adapter wiring."""
+    try:
+        db = store.ping()
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Database not ready: {exc}") from exc
+    return {"status": "ready", "db": db, "adapters": get_adapter_config()}
 
 
 @app.get("/kill-switch")
@@ -195,6 +205,43 @@ def approve_and_execute(incident_id: str, body: ApproveRequest) -> dict[str, obj
     guard = payload.get("blocked_by_guard") or body.safety_override_guard
     if guard:
         raise HTTPException(status_code=409, detail=f"Safety gate refused execution: {guard}")
+
+    # The unprefixed legacy endpoint can also receive incidents created by the newer /api flow.
+    # Do not let its combined approve-and-execute action override a persisted safety refusal.
+    approval_only_codes = {"APPROVAL_REQUIRED", "HELD_FOR_APPROVAL"}
+    prior_chain = payload.get("chain")
+    if isinstance(prior_chain, dict) and prior_chain.get("outcome") == "refused":
+        prior_code = str(prior_chain.get("code") or "SAFETY_GATE_BLOCKED")
+        if prior_code not in approval_only_codes:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Safety gate refused approval: {prior_code}: {prior_chain.get('text', '')}",
+            )
+
+    if isinstance(payload.get("attribution"), dict) and isinstance(payload.get("changes"), list):
+        # Keep API incidents on the bound-approval path; the legacy combined endpoint must not
+        # perform a separate unbound remediation or skip the newer two-stage verification.
+        idem_key = body.idempotency_key or f"remediate-{incident_id}"
+        try:
+            service.approve_incident(incident_id, actor=body.actor, store=store)
+            result = service.execute_incident(
+                incident_id,
+                idempotency_key=idem_key,
+                actor=body.actor,
+                store=store,
+            )
+        except service.ConflictError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail={"code": exc.code, "message": exc.message, "details": exc.details},
+            ) from exc
+        api_incident = result["incident"]
+        return {
+            "incident_id": incident_id,
+            "status": api_incident["status"],
+            "remediation": api_incident.get("remediation_result"),
+            "verification": None,
+        }
 
     idem_key = body.idempotency_key or f"remediate-{incident_id}"
     action = {

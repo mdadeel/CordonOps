@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 from helpers import CORRECTED
@@ -153,12 +153,12 @@ def test_fx_rates_cache_never_matches_fx_rates_service_metrics() -> None:
     service_metric = MetricSeries(
         id="MET-SVC", name="envoy_cluster_upstream_rq_pending_overflow",
         labels={"cluster": "outbound|8080||fx-rates-service.payments.svc.cluster.local"},
-        window_start=datetime(2026, 12, 2, 20, tzinfo=timezone.utc),
-        window_end=datetime(2026, 12, 2, 20, 5, tzinfo=timezone.utc),
+        window_start=datetime(2026, 12, 2, 20, tzinfo=UTC),
+        window_end=datetime(2026, 12, 2, 20, 5, tzinfo=UTC),
         value=10.0,
     )
-    window = Window(datetime(2026, 12, 2, 20, tzinfo=timezone.utc),
-                    datetime(2026, 12, 2, 20, 5, tzinfo=timezone.utc))
+    window = Window(datetime(2026, 12, 2, 20, tzinfo=UTC),
+                    datetime(2026, 12, 2, 20, 5, tzinfo=UTC))
     bundle = correlate(window, traces=StaticSpans([cache_span]), logs=NoLogs(), metrics=[service_metric])
     group = bundle.failing_groups["fx-rates-cache"]
     assert group.metric_ids == []
@@ -184,11 +184,11 @@ def test_request_id_fallback_joins_log_without_trace_id() -> None:
 
     class OneLog:
         def query(self, service: str, window: Window, flags: Sequence[str] | None = None) -> list[LogLine]:
-            return [LogLine(id="LOG-R", timestamp=datetime(2026, 12, 2, 20, tzinfo=timezone.utc),
+            return [LogLine(id="LOG-R", timestamp=datetime(2026, 12, 2, 20, tzinfo=UTC),
                             service=service, level="warn", message="m", trace_id=None,
                             request_id="req-77")]
 
-    window = Window(datetime(2026, 12, 2, 20, tzinfo=timezone.utc),
-                    datetime(2026, 12, 2, 21, tzinfo=timezone.utc))
+    window = Window(datetime(2026, 12, 2, 20, tzinfo=UTC),
+                    datetime(2026, 12, 2, 21, tzinfo=UTC))
     bundle = correlate(window, traces=StaticSpans([span]), logs=OneLog(), metrics=[])
     assert [line.id for line in bundle.joined_logs["tr-r"]] == ["LOG-R"]

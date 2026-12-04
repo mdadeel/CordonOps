@@ -1,3 +1,4 @@
+import { Component, Suspense, lazy, useEffect, type ErrorInfo, type ReactNode } from 'react'
 import { Shell } from './components/Shell'
 import { useRoute } from './lib/route'
 import { Approvals } from './pages/Approvals'
@@ -6,41 +7,100 @@ import { IncidentDetail } from './pages/IncidentDetail'
 import { IncidentList } from './pages/IncidentList'
 import { Scorecard } from './pages/Scorecard'
 
+const LandingPage = lazy(() => import('./landing/LandingPage'))
+
+class ConsoleErrorBoundary extends Component<
+  { children: ReactNode },
+  { hasError: boolean; message: string }
+> {
+  state = { hasError: false, message: '' }
+
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error.message }
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error('Console render error:', error, info)
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div role="alert" className="rounded-md border border-red-300 bg-red-50 p-4 text-sm text-red-900">
+          <p className="font-semibold">Console failed to render this view</p>
+          <p className="mt-1 font-mono text-xs">{this.state.message}</p>
+          <button
+            type="button"
+            onClick={() => this.setState({ hasError: false, message: '' })}
+            className="mt-3 rounded border border-red-400 bg-white px-2.5 py-1 text-xs font-medium text-red-900 hover:bg-red-100"
+          >
+            Retry view
+          </button>
+        </div>
+      )
+    }
+    return this.props.children
+  }
+}
+
 export default function App() {
   const path = useRoute()
   const detail = /^\/incidents\/([^/]+)$/.exec(path)
 
+  useEffect(() => {
+    window.scrollTo(0, 0)
+  }, [path])
+
+  if (path === '/') {
+    return (
+      <Suspense fallback={<div className="min-h-screen bg-[#0b100c]" />}>
+        <LandingPage />
+      </Suspense>
+    )
+  }
+
   if (detail) {
+    const incidentId = decodeURIComponent(detail[1])
     return (
       <Shell active="incidents">
-        <IncidentDetail id={decodeURIComponent(detail[1])} />
+        <ConsoleErrorBoundary key={incidentId}>
+          <IncidentDetail key={incidentId} id={incidentId} />
+        </ConsoleErrorBoundary>
       </Shell>
     )
   }
   if (path === '/approvals') {
     return (
       <Shell active="approvals">
-        <Approvals />
+        <ConsoleErrorBoundary>
+          <Approvals />
+        </ConsoleErrorBoundary>
       </Shell>
     )
   }
-  if (path === '/budget') {
+  if (path === '/budget' || path === '/slo') {
     return (
       <Shell active="budget">
-        <Budget />
+        <ConsoleErrorBoundary>
+          <Budget />
+        </ConsoleErrorBoundary>
       </Shell>
     )
   }
   if (path === '/scorecard') {
     return (
       <Shell active="scorecard">
-        <Scorecard />
+        <ConsoleErrorBoundary>
+          <Scorecard />
+        </ConsoleErrorBoundary>
       </Shell>
     )
   }
   return (
     <Shell active="incidents">
-      <IncidentList />
+      <ConsoleErrorBoundary>
+        <IncidentList />
+      </ConsoleErrorBoundary>
     </Shell>
   )
 }

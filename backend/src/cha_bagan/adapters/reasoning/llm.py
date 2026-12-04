@@ -22,6 +22,7 @@ from cha_bagan.adapters.reasoning.guardrails import (
     parse_json_output,
 )
 from cha_bagan.core.domain import LogLine, TraceSpan
+from cha_bagan.core.guardrails.validator import sanitise_untrusted_text
 
 TModel = TypeVar("TModel", bound=BaseModel)
 MAX_PROMPT_CHARS = 2400  # ~600-750 tokens, keeping total call <800 tokens
@@ -94,7 +95,7 @@ class OllamaReasoning:
         prompt = (
             "Classify failure mode (UO, UH, UT, RL, genuine-5xx, insufficient) as JSON "
             "{failure_mode, confidence, evidence_ids, rationale}.\n"
-            f"Logs: {[{'id': l.id, 'msg': l.message} for l in logs[:10]]}\n"
+            f"Logs: {[{'id': l.id, 'msg': sanitise_untrusted_text(l.message)} for l in logs[:10]]}\n"
             f"Spans: {[{'id': s.id, 'svc': s.service, 'err': s.error} for s in spans[:10]]}"
         )
         return self._call_ollama(prompt, FailureModeOutput, known)
@@ -105,12 +106,13 @@ class OllamaReasoning:
         prompt = (
             "Classify change intent (mistake, declared_emergency, routine) as JSON "
             "{intent, evidence_ids, rationale}.\n"
-            f"Revision: {json.dumps(dict(revision_context), default=str)}"
+            f"Revision: {sanitise_untrusted_text(json.dumps(dict(revision_context), default=str))}"
         )
         return self._call_ollama(prompt, ChangeIntentOutput, known)
 
     def attribute_trace_owner(self, span_graph: Mapping[str, object]) -> dict[str, object]:
-        known = [str(x) for x in span_graph.get("evidence_ids", [])] or None  # type: ignore[union-attr]
+        raw_ids = span_graph.get("evidence_ids") or []
+        known = [str(x) for x in raw_ids] or None  # type: ignore[union-attr]
         prompt = (
             "Identify owner_service from span graph as JSON {owner_service, evidence_ids, rationale}.\n"
             f"SpanGraph: {json.dumps(dict(span_graph), default=str)}"
@@ -118,10 +120,11 @@ class OllamaReasoning:
         return self._call_ollama(prompt, TraceOwnerOutput, known)
 
     def narrate(self, incident_context: Mapping[str, object]) -> dict[str, object]:
-        known = [str(x) for x in incident_context.get("evidence_ids", [])] or None  # type: ignore[union-attr]
+        raw_ids = incident_context.get("evidence_ids") or []
+        known = [str(x) for x in raw_ids] or None  # type: ignore[union-attr]
         prompt = (
             "Write operator narrative as JSON {summary, evidence_ids, unknowns}.\n"
-            f"Context: {json.dumps(dict(incident_context), default=str)}"
+            f"Context: {sanitise_untrusted_text(json.dumps(dict(incident_context), default=str))}"
         )
         return self._call_ollama(prompt, NarrativeOutput, known)
 

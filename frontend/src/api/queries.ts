@@ -3,12 +3,18 @@ import {
   getAcceptance,
   getApprovals,
   getAuditLogs,
+  getCalibration,
   getIncident,
   getIncidents,
   getKillSwitch,
+  getNotifications,
+  getObsHealth,
+  getReadyStatus,
   getReasoningAdapter,
   getSample,
   getScenarios,
+  getServices,
+  getSloConfig,
 } from './client'
 
 export const useIncidents = () => useQuery({ queryKey: ['incidents'], queryFn: getIncidents })
@@ -31,3 +37,15 @@ export const useAuditLogs = (limit = 100) =>
   useQuery({ queryKey: ['audit-logs', limit], queryFn: () => getAuditLogs(limit) })
 
 export const useAcceptance = () => useQuery({ queryKey: ['acceptance'], queryFn: getAcceptance })
+
+export const useReadyStatus = () => useQuery({ queryKey: ['ready'], queryFn: getReadyStatus })
+
+export const useObsHealth = () => useQuery({ queryKey: ['obs-health'], queryFn: getObsHealth })
+
+export const useCalibration = () => useQuery({ queryKey: ['calibration'], queryFn: getCalibration })
+
+export const useSloConfig = () => useQuery({ queryKey: ['slo-config'], queryFn: getSloConfig })
+
+export const useServices = () => useQuery({ queryKey: ['services'], queryFn: getServices })
+
+export const useNotifications = () => useQuery({ queryKey: ['notifications'], queryFn: getNotifications })

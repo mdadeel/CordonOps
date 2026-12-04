@@ -8,9 +8,9 @@ import sqlite3
 import uuid
 from collections.abc import Mapping
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 import httpx
 
@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS incidents (
     service TEXT NOT NULL,
     status TEXT NOT NULL,
     payload_json TEXT NOT NULL,
+    version INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -86,7 +87,11 @@ CREATE TABLE IF NOT EXISTS platform_state (
 
 
 def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
+
+
+class ConcurrencyConflictError(Exception):
+    """Raised when optimistic locking detects a stale incident version."""
 
 
 class _TursoRow(dict):
@@ -94,8 +99,9 @@ class _TursoRow(dict):
 
 
 class _TursoCursor:
-    def __init__(self, rows: list[_TursoRow]) -> None:
+    def __init__(self, rows: list[_TursoRow], rowcount: int = 0) -> None:
         self._rows = rows
+        self.rowcount = rowcount
 
     def fetchall(self) -> list[_TursoRow]:
         return self._rows
@@ -136,13 +142,19 @@ class _TursoConnection:
         self._endpoint = f"{base}/v2/pipeline"
         self._headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
 
-    def __enter__(self) -> _TursoConnection:
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *args: object) -> None:
         return None
 
     def close(self) -> None:
+        return None
+
+    def commit(self) -> None:
+        return None
+
+    def rollback(self) -> None:
         return None
 
     def _post(self, requests: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -170,7 +182,8 @@ class _TursoConnection:
             _TursoRow({col: _decode_cell(cell) for col, cell in zip(cols, row)})
             for row in res.get("rows") or []
         ]
-        return _TursoCursor(rows)
+        rowcount = int(res.get("affected_row_count") or len(rows))
+        return _TursoCursor(rows, rowcount=rowcount)
 
     def executescript(self, script: str) -> None:
         reqs = []
@@ -223,6 +236,10 @@ class SqliteStore:
     def _init_db(self) -> None:
         with closing(self._connect()) as conn, conn:
             conn.executescript(_SCHEMA)
+            if not self._use_turso:
+                cols = {r["name"] for r in conn.execute("PRAGMA table_info(incidents)").fetchall()}
+                if "version" not in cols:
+                    conn.execute("ALTER TABLE incidents ADD COLUMN version INTEGER NOT NULL DEFAULT 1")
             conn.execute(
                 "INSERT OR IGNORE INTO kill_switch (id, enabled, reason, updated_by, updated_at) "
                 "VALUES (1, 0, '', 'system', ?)",
@@ -274,17 +291,41 @@ class SqliteStore:
     # --- Incidents ---
 
     def save_incident(
-        self, incident_id: str, scenario_id: str, service: str, status: str, payload: Mapping[str, object]
-    ) -> None:
+        self,
+        incident_id: str,
+        scenario_id: str,
+        service: str,
+        status: str,
+        payload: Mapping[str, object],
+        *,
+        expected_version: int | None = None,
+    ) -> int:
         now = _now_iso()
+        serialized = json.dumps(dict(payload), default=str)
         with closing(self._connect()) as conn, conn:
+            if expected_version is not None:
+                cur = conn.execute(
+                    "UPDATE incidents SET status=?, payload_json=?, updated_at=?, version=version+1 "
+                    "WHERE incident_id=? AND version=?",
+                    (status, serialized, now, incident_id, expected_version),
+                )
+                if cur.rowcount == 0:
+                    raise ConcurrencyConflictError(
+                        f"Incident {incident_id} was modified concurrently (expected version {expected_version})."
+                    )
+                return expected_version + 1
             conn.execute(
-                "INSERT INTO incidents (incident_id, scenario_id, service, status, payload_json, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?) "
+                "INSERT INTO incidents (incident_id, scenario_id, service, status, payload_json, version, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, 1, ?, ?) "
                 "ON CONFLICT(incident_id) DO UPDATE SET "
-                "status=excluded.status, payload_json=excluded.payload_json, updated_at=excluded.updated_at",
-                (incident_id, scenario_id, service, status, json.dumps(dict(payload), default=str), now, now),
+                "status=excluded.status, payload_json=excluded.payload_json, "
+                "version=incidents.version+1, updated_at=excluded.updated_at",
+                (incident_id, scenario_id, service, status, serialized, now, now),
             )
+            row = conn.execute(
+                "SELECT version FROM incidents WHERE incident_id = ?", (incident_id,)
+            ).fetchone()
+            return int(row["version"]) if row else 1
 
     def get_incident(self, incident_id: str) -> dict[str, object] | None:
         with closing(self._connect()) as conn, conn:
@@ -299,6 +340,7 @@ class SqliteStore:
             "service": row["service"],
             "status": row["status"],
             "payload": json.loads(row["payload_json"]),
+            "version": int(row["version"]) if "version" in list(row.keys()) and row["version"] is not None else 1,
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }
@@ -313,6 +355,7 @@ class SqliteStore:
                 "service": r["service"],
                 "status": r["status"],
                 "payload": json.loads(r["payload_json"]),
+                "version": int(r["version"]) if "version" in list(r.keys()) and r["version"] is not None else 1,
                 "created_at": r["created_at"],
                 "updated_at": r["updated_at"],
             }
@@ -371,6 +414,21 @@ class SqliteStore:
         return job_id
 
     def claim(self) -> dict[str, object] | None:
+        if self._use_turso:
+            with closing(self._connect()) as conn:
+                row = conn.execute(
+                    "UPDATE jobs SET status = 'running', updated_at = ? "
+                    "WHERE id = (SELECT id FROM jobs WHERE status = 'pending' ORDER BY created_at ASC LIMIT 1) "
+                    "RETURNING id, kind, payload_json",
+                    (_now_iso(),),
+                ).fetchone()
+            if row is None:
+                return None
+            return {
+                "id": row["id"],
+                "kind": row["kind"],
+                "payload": json.loads(row["payload_json"]),
+            }
         conn = self._connect()
         try:
             conn.execute("BEGIN IMMEDIATE")
@@ -424,6 +482,7 @@ class SqliteStore:
                 "event_type": r["event_type"],
                 "actor": r["actor"],
                 "timestamp": r["timestamp"],
+                "note": r["note"],
                 "payload": json.loads(r["after_json"]) if r["after_json"] else {"note": r["note"]},
             }
             for r in rows
@@ -453,6 +512,38 @@ class SqliteStore:
                 "INSERT OR IGNORE INTO idempotency_keys (key, response_json, created_at) VALUES (?, ?, ?)",
                 (key, json.dumps(dict(response), default=str), _now_iso()),
             )
+
+    def claim_idempotent(self, key: str) -> tuple[str, dict[str, object] | None]:
+        """Atomically claim an idempotency key across processes; returns ('claimed'|'in_progress'|'done', payload)."""
+        sentinel = json.dumps({"__status": "in_progress"})
+        with closing(self._connect()) as conn, conn:
+            cur = conn.execute(
+                "INSERT INTO idempotency_keys (key, response_json, created_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(key) DO NOTHING",
+                (key, sentinel, _now_iso()),
+            )
+            if cur.rowcount == 1:
+                return "claimed", None
+            row = conn.execute("SELECT response_json FROM idempotency_keys WHERE key = ?", (key,)).fetchone()
+        if row is None:
+            return "in_progress", None
+        data = json.loads(row["response_json"])
+        if data.get("__status") == "in_progress":
+            return "in_progress", None
+        return "done", data
+
+    def complete_idempotent(self, key: str, response: Mapping[str, object]) -> None:
+        with closing(self._connect()) as conn, conn:
+            conn.execute(
+                "UPDATE idempotency_keys SET response_json = ? WHERE key = ?",
+                (json.dumps(dict(response), default=str), key),
+            )
+
+    def release_idempotent(self, key: str) -> None:
+        with closing(self._connect()) as conn, conn:
+            row = conn.execute("SELECT response_json FROM idempotency_keys WHERE key = ?", (key,)).fetchone()
+            if row and json.loads(row["response_json"]).get("__status") == "in_progress":
+                conn.execute("DELETE FROM idempotency_keys WHERE key = ?", (key,))
 
     def reset_demo_state(self) -> None:
         with closing(self._connect()) as conn, conn:

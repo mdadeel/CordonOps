@@ -6,6 +6,7 @@ adapter returns every span in the scenario regardless of the window it is asked 
 
 from __future__ import annotations
 
+import itertools
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -123,6 +124,7 @@ class FixtureScenario:
             if is_gauge:
                 non_null = [v for v in vals if v is not None]
                 total = float(non_null[-1]) if non_null else 0.0
+                delta_5m = total
             else:
                 total = 0.0
                 prev: float | None = None
@@ -133,6 +135,10 @@ class FixtureScenario:
                     if prev is not None:
                         total += cur - prev if cur >= prev else cur
                     prev = cur
+                recent = [float(v) for v in vals[-6:] if v is not None]
+                delta_5m = 0.0
+                for a, b in itertools.pairwise(recent):
+                    delta_5m += b - a if b >= a else b
             metrics.append(
                 MetricSeries(
                     id=f"M-{idx:03d}",
@@ -140,20 +146,30 @@ class FixtureScenario:
                     labels=labels,
                     window_start=window.start,
                     window_end=window.end,
-                    value=total,
+                    value=delta_5m if c["name"] == "istio_requests_total" else total,
                 )
             )
-            if (
-                c["name"] == "istio_requests_total"
-                and labels.get("reporter") == "destination"
-                and labels.get("destination_service") == "payments-api"
-                and total > 0
-            ):
-                edge_totals.append((labels, total))
+            if c["name"] == "istio_requests_total" and delta_5m > 0:
+                is_edge_dest = (
+                    labels.get("reporter") == "destination"
+                    and labels.get("destination_service") == "payments-api"
+                    and not labels.get("pod")
+                    and not labels.get("route")
+                )
+                is_edge_src_err = (
+                    labels.get("reporter") == "source"
+                    and labels.get("source_workload") == "payments-api"
+                    and str(labels.get("response_code", "")).startswith("5")
+                )
+                if is_edge_dest or is_edge_src_err:
+                    edge_totals.append((labels, delta_5m))
 
-        # Materialize proportional RequestObservation rows for the edge service (payments-api)
+        # Materialize proportional RequestObservation rows for the trailing 5-minute incident slice
+        from datetime import timedelta
+
+        obs_ts = window.end - timedelta(minutes=5)
         sum_edge = sum(t for _, t in edge_totals) or 1.0
-        target_rows = min(int(sum_edge), 2000)
+        target_rows = min(int(sum_edge), 4000)
         for labels, total in edge_totals:
             code = int(labels.get("response_code", "200") or 200)
             outcome = "error" if code >= 500 else "success"
@@ -164,7 +180,7 @@ class FixtureScenario:
                 observations.append(
                     RequestObservation(
                         id=f"REQ-{obs_idx:05d}",
-                        timestamp=window.start,
+                        timestamp=obs_ts,
                         route=route,
                         service="payments-api",
                         outcome=outcome,
@@ -228,20 +244,34 @@ class FixtureScenario:
 
         changes: list[ConfigRevision] = []
         for idx, ev in enumerate(raw.get("change_events", []), start=1):
-            msg = str(ev.get("message") or ev.get("event") or ev.get("source") or "change")
+            msg = str(ev.get("message") or ev.get("note") or ev.get("event") or ev.get("source") or "change")
             sha = str(ev.get("sha") or ev.get("revision") or f"chg-{idx:03d}")
+            path_str = str(ev.get("path") or ev.get("resource") or ev.get("app") or "infra/mesh")
+            if ev.get("app"):
+                obj_name = str(ev["app"])
+            elif path_str.endswith((".yaml", ".yml")):
+                obj_name = Path(path_str).stem
+            elif "/" in path_str:
+                obj_name = path_str.split("/")[-1]
+            else:
+                obj_name = path_str
+            obj_kind = (
+                "DestinationRule"
+                if "destinationrules/" in path_str
+                else str(ev.get("source", "git"))
+            )
             changes.append(
                 ConfigRevision(
                     id=f"CHG-{idx:03d}",
                     repository=str(ev.get("repo") or ev.get("app") or "infra/mesh"),
-                    path=str(ev.get("path") or ev.get("app") or "infra/mesh"),
-                    object_kind=str(ev.get("source", "git")),
-                    object_name=str(ev.get("app") or ev.get("path") or "payments-api"),
-                    field=str(ev.get("field") or ev.get("event") or "config"),
+                    path=path_str,
+                    object_kind=obj_kind,
+                    object_name=obj_name,
+                    field=str(ev.get("field") or ev.get("flag") or ev.get("event") or "config"),
                     previous_value=str(ev.get("previous", "")),
                     current_value=str(ev.get("current", "")),
                     commit_sha=sha,
-                    author=str(ev.get("author") or ev.get("initiated_by") or "unknown"),
+                    author=str(ev.get("author") or ev.get("actor") or ev.get("user") or ev.get("initiated_by") or "unknown"),
                     committed_at=_ts(ev["at"]),
                     message=msg,
                     is_emergency="EMERGENCY-" in msg,

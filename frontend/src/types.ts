@@ -81,6 +81,8 @@ export interface Indicator {
   rawErrorRate: number
   uvErrorRate: number
   excluded: Record<string, number>
+  withoutEachExclusion?: Record<string, number>
+  objective?: number
   blast: string
   ladder: LadderTier[]
   naive: number
@@ -88,12 +90,19 @@ export interface Indicator {
   dataQualityFlags?: string[]
   merchantSlis?: MerchantSli[]
   lowTrafficSuppressed?: boolean
+  latencyP99Ms?: number | null
+  budgetingMethod?: string
 }
 
 export interface EvidenceRef {
   kind: 'metric' | 'log' | 'span' | 'revision'
   id: string
   query: string
+}
+
+export interface AttributionGap {
+  source: string
+  detail: string
 }
 
 export interface Attribution {
@@ -110,6 +119,8 @@ export interface Attribution {
   ruledOut: string[]
   evidence: EvidenceRef[]
   narrative: string
+  sourcesSearched?: string[]
+  gaps?: AttributionGap[]
 }
 
 export interface GuardDecision {
@@ -128,6 +139,22 @@ export interface Chain {
   decisions: GuardDecision[]
 }
 
+export interface ChangeRecord {
+  id: string
+  source: string
+  path: string
+  object_kind: string
+  object_name: string
+  field: string
+  previous_value: string
+  current_value: string
+  author: string
+  commit_sha: string
+  commit_message: string
+  is_emergency: boolean
+  committed_at: string
+}
+
 export interface Incident {
   id: string
   scenario: string
@@ -136,6 +163,7 @@ export interface Incident {
   severity: Severity
   sevReason: string
   detectedAt: string
+  window?: { start: string; end: string }
   indicator: Indicator
   attribution: Attribution | null
   chain: Chain | null
@@ -145,8 +173,12 @@ export interface Incident {
   injectionHits?: string[]
   guardrailBlock?: GuardrailBlock | null
   fallbackReason?: string | null
+  reasoningMode?: string
   autonomyLevel?: 'L0' | 'L1' | 'L2' | 'L3'
   trajectory?: TrajectoryStep[]
+  remediationResult?: Record<string, unknown> | null
+  operatorCorrection?: { object_ref?: string; field?: string; note?: string; actor?: string } | null
+  changes?: ChangeRecord[]
 }
 
 export interface Approval {
@@ -157,6 +189,8 @@ export interface Approval {
   chain: Chain
   retryAt: string | null
   synthetic: boolean
+  status?: Status
+  approvalGranted?: boolean
 }
 
 export interface SampleData {
@@ -164,4 +198,75 @@ export interface SampleData {
   window: { start: string; end: string }
   incidents: Incident[]
   approvals: Approval[]
+  source?: 'live' | 'sample'
+}
+
+export interface ScenarioInfo {
+  id: string
+  path: string
+  title?: string
+  group?: 'part1' | 'part2'
+}
+
+export interface ReadyStatus {
+  status: string
+  adapters: Record<string, string>
+}
+
+export interface ObsAlert {
+  id: string
+  condition: string
+  state: 'firing' | 'cleared'
+  value: number
+}
+
+export interface ObsSpan {
+  name: string
+  kind: string
+  status: string
+  duration_ms: number
+  timestamp: string
+}
+
+export interface ObsHealth {
+  dead_mans_switch: { status: string; last_heartbeat_at: string }
+  degraded_mode: boolean
+  degraded_reasons: string[]
+  alerts: ObsAlert[]
+  recent_spans: ObsSpan[]
+}
+
+export interface CalibrationReport {
+  total_incidents: number
+  attribution_precision: number
+  abstention_rate: number
+  evidence_path_validity: number
+}
+
+export interface SloServiceConfig {
+  edge_path?: boolean
+  measured_at?: string
+  objective: number
+  window_days: number
+  budgeting_method: string
+  min_requests?: number
+}
+
+export interface SloConfig {
+  services?: Record<string, SloServiceConfig>
+  exclusions?: { id: string; enabled: boolean }[]
+  burn_rate_ladder?: { tier: number; long: string; short: string; factor: number; action: string }[]
+}
+
+export interface ServiceEntry {
+  id: string
+  owner: string
+  edge_path: boolean
+  depends_on: string[]
+}
+
+export interface NotificationItem {
+  channel: string
+  payload: Record<string, unknown>
+  timestamp: string
 }

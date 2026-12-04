@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from cha_bagan.adapters.remediation.simulated import SimulatedClusterRemediation
 from cha_bagan.core.ports import Remediation
@@ -14,7 +14,7 @@ class _FakeClock:
         self.slept: list[float] = []
 
     def now(self) -> datetime:
-        return datetime(2026, 1, 1, tzinfo=timezone.utc)
+        return datetime(2026, 1, 1, tzinfo=UTC)
 
     def sleep(self, seconds: float) -> None:
         self.slept.append(seconds)

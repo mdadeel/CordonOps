@@ -141,3 +141,23 @@ def test_every_port_documents_its_stage_and_adapters() -> None:
         doc = port.__doc__ or ""
         assert "Used by:" in doc or "Adapters:" in doc, port.__name__
         assert "Adapters:" in doc, port.__name__
+
+
+def test_real_adapters_satisfy_port_protocols(tmp_path) -> None:
+    from cha_bagan.adapters.clock import SystemClock
+    from cha_bagan.adapters.notify.inapp import InAppNotification
+    from cha_bagan.adapters.persistence.sqlite import SqliteStore
+    from cha_bagan.adapters.reasoning.rules import RulesReasoning
+    from cha_bagan.adapters.remediation.simulated import SimulatedClusterRemediation
+    from cha_bagan.adapters.telemetry.live import LokiLogs, PrometheusMetrics, TempoTraces
+
+    store = SqliteStore(tmp_path / "ports.db")
+    assert isinstance(PrometheusMetrics(), ports.MetricsQuery)
+    assert isinstance(LokiLogs(), ports.LogQuery)
+    assert isinstance(TempoTraces(), ports.TraceQuery)
+    assert isinstance(SimulatedClusterRemediation(), ports.Remediation)
+    assert isinstance(RulesReasoning(), ports.Reasoning)
+    assert isinstance(InAppNotification(), ports.Notification)
+    assert isinstance(store, ports.AuditStore)
+    assert isinstance(store, ports.JobQueue)
+    assert isinstance(SystemClock(), ports.Clock)

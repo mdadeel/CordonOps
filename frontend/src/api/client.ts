@@ -3,14 +3,23 @@ import type {
   AcceptanceReport,
   Approval,
   Attribution,
+  AttributionGap,
+  CalibrationReport,
   Chain,
+  ChangeRecord,
   EvidenceRef,
   GuardrailBlock,
   Incident,
   Indicator,
   MerchantSli,
+  NotificationItem,
+  ObsHealth,
+  ReadyStatus,
   SampleData,
+  ScenarioInfo,
+  ServiceEntry,
   Severity,
+  SloConfig,
   Status,
   TrajectoryStep,
 } from '../types'
@@ -89,13 +98,21 @@ function asStringArray(value: unknown): string[] {
   return Array.isArray(value) ? value.map((item) => String(item)) : []
 }
 
+function normalizeNumberRecord(raw: unknown): Record<string, number> {
+  const obj = asRecord(raw)
+  const out: Record<string, number> = {}
+  for (const [k, v] of Object.entries(obj)) {
+    out[k] = typeof v === 'number' ? v : Number(v) || 0
+  }
+  return out
+}
+
 function normalizeIndicator(raw: unknown): Indicator {
   const ind = asRecord(raw)
-  const rawExcl = asRecord(ind.excluded ?? ind.excluded_counts)
-  const excluded: Record<string, number> = {}
-  for (const [k, v] of Object.entries(rawExcl)) {
-    excluded[k] = typeof v === 'number' ? v : Number(v) || 0
-  }
+  const excluded = normalizeNumberRecord(ind.excluded ?? ind.excluded_counts)
+  const withoutEachExclusion = ind.without_each_exclusion
+    ? normalizeNumberRecord(ind.without_each_exclusion)
+    : undefined
 
   const burn = typeof ind.burn === 'number' ? ind.burn : Number(ind.burn_rate ?? 0)
   const rawErrorRate = Number(ind.rawErrorRate ?? ind.raw_error_rate ?? 0)
@@ -116,6 +133,8 @@ function normalizeIndicator(raw: unknown): Indicator {
     rawErrorRate,
     uvErrorRate,
     excluded,
+    withoutEachExclusion,
+    objective: typeof ind.objective === 'number' ? ind.objective : undefined,
     blast: typeof ind.blast === 'string' ? ind.blast : `service ${service}`,
     ladder: Array.isArray(ind.ladder) ? (ind.ladder as Indicator['ladder']) : [],
     naive: typeof ind.naive === 'number' ? ind.naive : burn,
@@ -123,6 +142,8 @@ function normalizeIndicator(raw: unknown): Indicator {
     dataQualityFlags: asStringArray(ind.data_quality_flags),
     merchantSlis: Array.isArray(ind.merchant_slis) ? (ind.merchant_slis as MerchantSli[]) : [],
     lowTrafficSuppressed: Boolean(ind.low_traffic_suppressed),
+    latencyP99Ms: typeof ind.latency_p99_ms === 'number' ? ind.latency_p99_ms : null,
+    budgetingMethod: typeof ind.budgeting_method === 'string' ? ind.budgeting_method : undefined,
   }
 }
 
@@ -141,6 +162,12 @@ function normalizeAttribution(raw: unknown, narration: unknown): Attribution | n
       id: String(ref.id ?? ''),
       query: String(ref.query ?? ''),
     }
+  })
+
+  const gapsRaw = Array.isArray(attr.gaps) ? attr.gaps : []
+  const gaps: AttributionGap[] = gapsRaw.map((item) => {
+    const g = asRecord(item)
+    return { source: String(g.source ?? ''), detail: String(g.detail ?? '') }
   })
 
   return {
@@ -162,6 +189,8 @@ function normalizeAttribution(raw: unknown, narration: unknown): Attribution | n
         : typeof narration === 'string'
           ? narration
           : '',
+    sourcesSearched: asStringArray(attr.sources_searched),
+    gaps,
   }
 }
 
@@ -209,6 +238,12 @@ function normalizeIncident(raw: unknown): Incident {
   const attribution = normalizeAttribution(doc.attribution, doc.narration)
   const chain = normalizeChain(doc.chain, doc.last_conflict)
 
+  const rawWindow = asRecord(doc.window)
+  const window =
+    typeof rawWindow.start === 'string' && typeof rawWindow.end === 'string'
+      ? { start: rawWindow.start, end: rawWindow.end }
+      : undefined
+
   return {
     id: String(doc.id ?? ''),
     scenario,
@@ -225,6 +260,7 @@ function normalizeIncident(raw: unknown): Incident {
         ? doc.sevReason
         : `burn ${indicator.burn.toFixed(1)}x; ${indicator.blast}`,
     detectedAt: String(doc.detectedAt ?? doc.updated_at ?? new Date().toISOString()),
+    window,
     indicator,
     attribution,
     chain,
@@ -234,12 +270,13 @@ function normalizeIncident(raw: unknown): Incident {
       doc.verified && typeof doc.verified === 'object'
         ? (doc.verified as { cause_reverted: boolean; symptom_cleared: boolean })
         : { cause_reverted: false, symptom_cleared: false },
-    injectionHits: asStringArray(doc.injection_hits),
+    injectionHits: asStringArray(doc.injection_hits ?? doc.injection_flags),
     guardrailBlock:
       doc.guardrail_block && typeof doc.guardrail_block === 'object'
         ? (doc.guardrail_block as GuardrailBlock)
         : null,
     fallbackReason: typeof doc.fallback_reason === 'string' ? doc.fallback_reason : null,
+    reasoningMode: typeof doc.reasoning_mode === 'string' ? doc.reasoning_mode : undefined,
     autonomyLevel:
       doc.autonomy_level === 'L0' ||
       doc.autonomy_level === 'L1' ||
@@ -248,17 +285,33 @@ function normalizeIncident(raw: unknown): Incident {
         ? doc.autonomy_level
         : 'L2',
     trajectory: Array.isArray(doc.trajectory) ? (doc.trajectory as TrajectoryStep[]) : [],
+    remediationResult:
+      doc.remediation_result && typeof doc.remediation_result === 'object'
+        ? (doc.remediation_result as Record<string, unknown>)
+        : null,
+    operatorCorrection:
+      doc.operator_correction && typeof doc.operator_correction === 'object'
+        ? (doc.operator_correction as Incident['operatorCorrection'])
+        : null,
+    changes: Array.isArray(doc.changes) ? (doc.changes as ChangeRecord[]) : [],
+  }
+}
+
+type IncidentLoad = { incidents: Incident[]; source: 'live' | 'sample' }
+
+async function loadIncidentsWithSource(): Promise<IncidentLoad> {
+  try {
+    const data = await requestJson<{ incidents?: unknown[] }>('/api/incidents')
+    const rawIncidents = Array.isArray(data.incidents) ? data.incidents : []
+    return { incidents: rawIncidents.map(normalizeIncident), source: 'live' }
+  } catch (err) {
+    if (isNetworkError(err)) return { incidents: SAMPLE.incidents, source: 'sample' }
+    throw err
   }
 }
 
 export async function getIncidents(): Promise<Incident[]> {
-  try {
-    const data = await requestJson<{ incidents?: unknown[] }>('/api/incidents')
-    return (data.incidents ?? []).map(normalizeIncident)
-  } catch (err) {
-    if (isNetworkError(err)) return SAMPLE.incidents
-    throw err
-  }
+  return (await loadIncidentsWithSource()).incidents
 }
 
 export async function getIncident(id: string): Promise<Incident | undefined> {
@@ -276,27 +329,32 @@ export async function getIncident(id: string): Promise<Incident | undefined> {
   }
 }
 
+function approvalsForIncidents(incidents: Incident[]): Approval[] {
+  return incidents
+    .filter((inc) => inc.status === 'AWAITING_APPROVAL' || inc.chain?.outcome === 'refused')
+    .map((inc) => ({
+      id: `APR-${inc.id}`,
+      incidentId: inc.id,
+      action: 'open_revert_pr',
+      target: inc.attribution?.object ?? inc.indicator.blast,
+      chain: inc.chain ?? {
+        outcome: 'refused',
+        guard: 'approval',
+        code: 'APPROVAL_REQUIRED',
+        text: 'Awaiting operator approval before execution.',
+        evidence: {},
+        decisions: [],
+      },
+      retryAt: null,
+      synthetic: false,
+      status: inc.status,
+      approvalGranted: inc.approvalGranted,
+    }))
+}
+
 export async function getApprovals(): Promise<Approval[]> {
   try {
-    const incidents = await getIncidents()
-    return incidents
-      .filter((inc) => inc.status === 'AWAITING_APPROVAL' || inc.chain?.outcome === 'refused')
-      .map((inc) => ({
-        id: `APR-${inc.id}`,
-        incidentId: inc.id,
-        action: 'open_revert_pr',
-        target: inc.attribution?.object ?? inc.indicator.blast,
-        chain: inc.chain ?? {
-          outcome: 'allowed',
-          guard: null,
-          code: 'AWAITING_APPROVAL',
-          text: 'Awaiting operator approval before execution.',
-          evidence: {},
-          decisions: [],
-        },
-        retryAt: null,
-        synthetic: false,
-      }))
+    return approvalsForIncidents(await getIncidents())
   } catch (err) {
     if (isNetworkError(err)) return SAMPLE.approvals
     throw err
@@ -304,18 +362,20 @@ export async function getApprovals(): Promise<Approval[]> {
 }
 
 export async function getSample(): Promise<SampleData> {
-  try {
-    const incidents = await getIncidents()
-    const approvals = await getApprovals()
-    return {
-      objective: SAMPLE.objective,
-      window: SAMPLE.window,
-      incidents,
-      approvals,
-    }
-  } catch (err) {
-    if (isNetworkError(err)) return SAMPLE
-    throw err
+  const [{ incidents, source }, slo] = await Promise.all([
+    loadIncidentsWithSource(),
+    getSloConfig().catch(() => null),
+  ])
+  const approvals = approvalsForIncidents(incidents)
+  const firstSvc = slo?.services ? Object.values(slo.services)[0] : undefined
+  const objective = firstSvc?.objective ?? incidents[0]?.indicator.objective ?? SAMPLE.objective
+  const win = incidents[0]?.window ?? SAMPLE.window
+  return {
+    objective,
+    window: win,
+    incidents,
+    approvals,
+    source,
   }
 }
 
@@ -429,9 +489,40 @@ export async function getAuditLogs(limit = 100): Promise<AuditLogEvent[]> {
   return data.events ?? []
 }
 
-export async function getScenarios(): Promise<{ id: string; path: string }[]> {
-  const data = await requestJson<{ scenarios?: { id: string; path: string }[] }>('/api/scenarios')
+export async function getScenarios(): Promise<ScenarioInfo[]> {
+  const data = await requestJson<{ scenarios?: ScenarioInfo[] }>('/api/scenarios')
   return data.scenarios ?? []
+}
+
+export async function getReadyStatus(): Promise<ReadyStatus> {
+  return requestJson<ReadyStatus>('/ready')
+}
+
+export async function getObsHealth(): Promise<ObsHealth> {
+  return requestJson<ObsHealth>('/api/obs/health')
+}
+
+export async function getCalibration(): Promise<CalibrationReport> {
+  return requestJson<CalibrationReport>('/api/calibration')
+}
+
+export async function getIncidentPir(incidentId: string): Promise<{ incident_id: string; markdown: string }> {
+  return requestJson<{ incident_id: string; markdown: string }>(
+    `/api/incidents/${encodeURIComponent(incidentId)}/pir`,
+  )
+}
+
+export async function getSloConfig(): Promise<SloConfig> {
+  return requestJson<SloConfig>('/api/slo')
+}
+
+export async function getServices(): Promise<{ services: ServiceEntry[]; edge_path?: unknown[] }> {
+  return requestJson<{ services: ServiceEntry[]; edge_path?: unknown[] }>('/api/services')
+}
+
+export async function getNotifications(): Promise<NotificationItem[]> {
+  const data = await requestJson<{ notifications?: NotificationItem[] }>('/api/notifications')
+  return data.notifications ?? []
 }
 
 export async function getAcceptance(): Promise<AcceptanceReport> {

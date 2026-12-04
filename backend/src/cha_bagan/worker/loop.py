@@ -7,7 +7,7 @@ import time
 
 from cha_bagan.adapters.persistence.sqlite import SqliteStore
 from cha_bagan.adapters.reasoning.fault import FaultReasoning
-from cha_bagan.adapters.reasoning.llm import OllamaReasoning
+from cha_bagan.adapters.reasoning.llm import FreeTierLLMReasoning, OllamaReasoning
 from cha_bagan.adapters.reasoning.rules import RulesReasoning
 from cha_bagan.core.ports import Reasoning
 
@@ -16,6 +16,8 @@ def build_reasoning_adapter(store: SqliteStore | None = None) -> Reasoning:
     state_kind = store.get_state("reasoning_adapter") if store is not None else None
     kind = str(state_kind or os.getenv("REASONING_ADAPTER", "rules")).lower()
     if kind == "llm":
+        if os.getenv("GROQ_API_KEY") or os.getenv("GEMINI_API_KEY"):
+            return FreeTierLLMReasoning(cache=store)
         return OllamaReasoning(cache=store)
     if kind == "fault":
         return FaultReasoning()
@@ -44,7 +46,7 @@ def process_one_job(store: SqliteStore) -> bool:
             store.complete(job_id, {"incident_id": inc_id, "narrative": narrative})
         else:
             store.complete(job_id, {"skipped": True, "kind": kind})
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - worker boundary records any job failure without crashing loop
         store.fail_job(job_id, str(exc))
     return True
 

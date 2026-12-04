@@ -106,14 +106,16 @@ def get_incident(incident_id: str) -> dict[str, Any]:
     return {"incident": inc}
 
 
-@router.post("/incidents/{incident_id}/approve")
-def approve_incident(incident_id: str, body: ApproveRequest | None = None) -> dict[str, Any]:
+@router.post("/incidents/{incident_id}/approve", response_model=None)
+def approve_incident(incident_id: str, body: ApproveRequest | None = None) -> dict[str, Any] | JSONResponse:
     actor = body.actor if body else "operator"
     _require_operator(actor)
     try:
         inc = service.approve_incident(incident_id, actor=actor)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=f"Incident {incident_id!r} not found") from exc
+    except service.ConflictError as exc:
+        return _conflict_response(exc)
     return {"incident": inc}
 
 
@@ -132,8 +134,8 @@ def execute_incident(incident_id: str, body: ExecuteRequest) -> dict[str, Any] |
         return _conflict_response(exc)
 
 
-@router.post("/incidents/{incident_id}/verify")
-def verify_incident(incident_id: str, body: VerifyRequest) -> dict[str, Any]:
+@router.post("/incidents/{incident_id}/verify", response_model=None)
+def verify_incident(incident_id: str, body: VerifyRequest) -> dict[str, Any] | JSONResponse:
     _require_operator(body.actor)
     try:
         inc = service.verify_incident(
@@ -144,6 +146,8 @@ def verify_incident(incident_id: str, body: VerifyRequest) -> dict[str, Any]:
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=f"Incident {incident_id!r} not found") from exc
+    except service.ConflictError as exc:
+        return _conflict_response(exc)
     return {"incident": inc}
 
 
