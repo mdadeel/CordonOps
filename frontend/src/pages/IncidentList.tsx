@@ -32,7 +32,11 @@ export function IncidentList() {
   const replay = useMutation({
     mutationFn: (scenarioId: string) => loadScenario(scenarioId),
     onSuccess: (inc) => {
-      void qc.invalidateQueries({ queryKey: ['incidents'] })
+      qc.setQueryData(['incident', inc.id], inc)
+      qc.setQueryData<Incident[]>(['incidents'], (prev) => {
+        const rest = (prev ?? []).filter((item) => item.id !== inc.id)
+        return [inc, ...rest]
+      })
       void qc.invalidateQueries({ queryKey: ['audit-logs'] })
       navigate(`/incidents/${encodeURIComponent(inc.id)}`)
     },

@@ -188,10 +188,23 @@ def list_ui_incidents(store: SqliteStore | None = None) -> list[dict[str, Any]]:
 
 def get_ui_incident(incident_id: str, store: SqliteStore | None = None) -> dict[str, Any] | None:
     store = store or get_store()
-    return _unwrap_incident(store.get_incident(incident_id))
+    found = _unwrap_incident(store.get_incident(incident_id))
+    if found is None and os.getenv("VERCEL") and incident_id.startswith("INC-"):
+        parts = incident_id.split("-")
+        if len(parts) >= 3 and len(parts[1]) == 1:
+            try:
+                return load_and_evaluate_scenario(parts[1], store=store, forced_incident_id=incident_id)
+            except FileNotFoundError:
+                return None
+    return found
 
 
-def load_and_evaluate_scenario(scenario_id: str, store: SqliteStore | None = None) -> dict[str, Any]:
+def load_and_evaluate_scenario(
+    scenario_id: str,
+    store: SqliteStore | None = None,
+    *,
+    forced_incident_id: str | None = None,
+) -> dict[str, Any]:
     store = store or get_store()
     path = _find_fixture_file(scenario_id)
     scenario = FixtureScenario.load(path)
@@ -317,7 +330,7 @@ def load_and_evaluate_scenario(scenario_id: str, store: SqliteStore | None = Non
                 }
             )
 
-    incident_id = f"INC-{scenario.letter}-{uuid.uuid4().hex[:6].upper()}"
+    incident_id = forced_incident_id or f"INC-{scenario.letter}-{uuid.uuid4().hex[:6].upper()}"
     if not is_burning:
         status = "RESOLVED"
     elif guardrail_block or attribution.status == "declined":
@@ -384,6 +397,17 @@ def load_and_evaluate_scenario(scenario_id: str, store: SqliteStore | None = Non
             "low_traffic_suppressed": low_traffic_suppressed,
             "latency_p99_ms": latency_p99_ms,
             "budgeting_method": budgeting_method,
+            "ladder": [
+                {
+                    "tier": t.tier,
+                    "long": round(indicator.burn_rate, 2) if indicator.burn_rate >= t.factor else None,
+                    "short": round(indicator.burn_rate, 2),
+                    "factor": t.factor,
+                    "firing": indicator.burn_rate >= t.factor,
+                    "action": t.action,
+                }
+                for t in slo_cfg.burn_rate_ladder
+            ],
         },
         "attribution": {
             "status": attribution.status,
