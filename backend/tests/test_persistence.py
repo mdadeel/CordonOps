@@ -1,0 +1,58 @@
+"""Tests for SQLite WAL persistence, AuditStore, JobQueue, AI cache, and Kill Switch."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+from cha_bagan.adapters.persistence.sqlite import SqliteStore
+from cha_bagan.core.domain import HistoryEvent
+from cha_bagan.core.ports import AuditStore, JobQueue
+
+
+def test_sqlite_wal_and_protocols(tmp_path) -> None:
+    db = tmp_path / "test.db"
+    store = SqliteStore(db)
+    assert isinstance(store, AuditStore)
+    assert isinstance(store, JobQueue)
+
+    with store._connect() as conn:
+        mode = conn.execute("PRAGMA journal_mode;").fetchone()[0]
+    assert mode.lower() == "wal"
+
+
+def test_audit_store_append_and_history(tmp_path) -> None:
+    store = SqliteStore(tmp_path / "audit.db")
+    t0 = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
+    store.append(HistoryEvent("ev-1", "inc-1", "incident_detected", "system", t0, "init", None, {"status": "DETECTED"}))
+    store.append(HistoryEvent("ev-2", "inc-1", "incident_detected", "agent", t0, "ok", {"status": "DETECTED"}, {"status": "INVESTIGATING"}))
+
+    hist = store.history("inc-1")
+    assert len(hist) == 2
+    assert hist[0].event_type == "incident_detected"
+    assert hist[1].after == {"status": "INVESTIGATING"}
+
+
+def test_kill_switch_and_ai_cache(tmp_path) -> None:
+    store = SqliteStore(tmp_path / "ks.db")
+    assert store.get_kill_switch()["enabled"] is False
+
+    updated = store.set_kill_switch(True, reason="maintenance", updated_by="prattoy")
+    assert updated["enabled"] is True
+    assert updated["reason"] == "maintenance"
+    assert updated["updated_by"] == "prattoy"
+
+    assert store.get_ai_cache("k1") is None
+    store.set_ai_cache("k1", "qwen2.5:3b", {"mode": "UO"})
+    assert store.get_ai_cache("k1") == {"mode": "UO"}
+
+
+def test_job_queue_atomic_claim(tmp_path) -> None:
+    store = SqliteStore(tmp_path / "jobs.db")
+    j1 = store.enqueue("investigate", {"incident_id": "inc-1"})
+    claimed = store.claim()
+    assert claimed is not None
+    assert claimed["id"] == j1
+    assert claimed["kind"] == "investigate"
+    assert store.claim() is None
+
+    store.complete(j1, {"ok": True})

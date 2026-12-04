@@ -22,6 +22,7 @@ src/cha_bagan/core/lifecycle/__init__.py
 src/cha_bagan/core/lifecycle/history.py
 src/cha_bagan/core/lifecycle/state.py
 src/cha_bagan/core/safety/__init__.py
+src/cha_bagan/core/safety/chain.py
 src/cha_bagan/core/slo/__init__.py
 src/cha_bagan/core/slo/burn.py
 src/cha_bagan/core/slo/exclusions.py
@@ -43,3 +44,4 @@ tests/test_domain.py
 tests/test_exclusions.py
 tests/test_lifecycle.py
 tests/test_ports_contract.py
+tests/test_safety.py
