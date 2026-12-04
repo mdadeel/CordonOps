@@ -34,7 +34,7 @@ function NavLink({ item, current }: { item: (typeof NAV)[number]; current: boole
 export function Shell({ active, children }: { active: NavKey; children: ReactNode }) {
   const { data: sample } = useSample()
   return (
-    <div className="flex min-h-full flex-col md:flex-row">
+    <div className="console-shell flex min-h-full flex-col md:flex-row">
       <a
         href="#main"
         className="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-10 focus:rounded focus:bg-white focus:px-3 focus:py-2 focus:shadow"
@@ -47,6 +47,16 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
         <div className="px-5 py-4">
           <p className="text-sm font-semibold tracking-tight text-slate-900">Cha-Bagan Ops</p>
           <p className="text-xs text-slate-500">Operator console</p>
+          <a
+            href="#/"
+            onClick={(event) => {
+              event.preventDefault()
+              navigate('/')
+            }}
+            className="mt-1.5 inline-block text-xs text-slate-600 underline-offset-2 hover:text-slate-900 hover:underline"
+          >
+            ← Overview
+          </a>
         </div>
         <nav aria-label="Primary" className="flex-1 px-3">
           <ul className="space-y-0.5">
@@ -65,7 +75,16 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
         <div className="border-b border-slate-200 bg-white md:hidden">
           <div className="flex items-baseline justify-between px-4 pt-3">
             <p className="text-sm font-semibold tracking-tight text-slate-900">Cha-Bagan Ops</p>
-            <p className="text-xs text-slate-500">Sample data</p>
+            <a
+              href="#/"
+              onClick={(event) => {
+                event.preventDefault()
+                navigate('/')
+              }}
+              className="text-xs text-slate-600 underline-offset-2 hover:text-slate-900 hover:underline"
+            >
+              ← Overview
+            </a>
           </div>
           <nav aria-label="Primary mobile" className="flex gap-1 overflow-x-auto px-3 pb-2 pt-2">
             {NAV.map((item) => (

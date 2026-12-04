@@ -1,4 +1,5 @@
 import { Shell } from './components/Shell'
+import { LandingPage } from './landing/LandingPage'
 import { useRoute } from './lib/route'
 import { Approvals } from './pages/Approvals'
 import { Budget } from './pages/Budget'
@@ -30,9 +31,12 @@ export default function App() {
       </Shell>
     )
   }
-  return (
-    <Shell active="incidents">
-      <IncidentList />
-    </Shell>
-  )
+  if (path === '/incidents') {
+    return (
+      <Shell active="incidents">
+        <IncidentList />
+      </Shell>
+    )
+  }
+  return <LandingPage />
 }

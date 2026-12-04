@@ -7,12 +7,15 @@ function subscribe(onChange: () => void): () => void {
 
 function currentPath(): string {
   const raw = window.location.hash.replace(/^#/, '')
-  return raw === '' ? '/incidents' : raw
+  if (raw === '' || raw === '/' || !raw.startsWith('/')) {
+    return '/'
+  }
+  return raw
 }
 
-/** Current hash route as a path such as "/incidents/INC-A". Re-renders on navigation. */
+/** Current hash route ("/" for landing, "/incidents..." for operator console). Re-renders on navigation. */
 export function useRoute(): string {
-  return useSyncExternalStore(subscribe, currentPath, () => '/incidents')
+  return useSyncExternalStore(subscribe, currentPath, () => '/')
 }
 
 export function navigate(path: string): void {

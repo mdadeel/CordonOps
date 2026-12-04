@@ -5,24 +5,25 @@
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
 }
 
-/* No animation or transitions anywhere in the console. */
-*,
-*::before,
-*::after {
-  transition: none !important;
-  animation: none !important;
-}
-
 html,
 body,
 #root {
   height: 100%;
 }
 
-body {
-  @apply bg-slate-50 text-slate-900 antialiased;
+/* Console-only resets: keep operator console crisp and motionless without breaking the landing page. */
+.console-shell,
+.console-shell *,
+.console-shell *::before,
+.console-shell *::after {
+  transition: none !important;
+  animation: none !important;
 }
 
-:focus-visible {
+.console-shell {
+  @apply min-h-full bg-slate-50 text-slate-900 antialiased;
+}
+
+.console-shell :focus-visible {
   @apply outline-2 outline-offset-2 outline-sky-600;
 }
