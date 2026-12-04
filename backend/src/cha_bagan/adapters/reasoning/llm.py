@@ -1,4 +1,4 @@
-"""Ollama LLM Reasoning adapter (qwen2.5:3b on 127.0.0.1:11434) with Pydantic + evidence-ID guardrails."""
+"""Ollama LLM Reasoning adapter with config/agent.yaml + env support and Pydantic/evidence-ID guardrails."""
 
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ from cha_bagan.adapters.reasoning.guardrails import (
     check_evidence_ids,
     parse_json_output,
 )
+from cha_bagan.config import ConfigError, config_dir, load_agent
 from cha_bagan.core.domain import LogLine, TraceSpan
 from cha_bagan.core.guardrails.validator import sanitise_untrusted_text
 
@@ -33,19 +34,34 @@ def _bound_prompt(prompt: str) -> str:
 
 
 class OllamaReasoning:
-    """Reasoning adapter backed by local Ollama (qwen2.5:3b) with code-enforced guardrails."""
+    """Reasoning adapter backed by Ollama with config/agent.yaml + env settings and code-enforced guardrails."""
 
     def __init__(
         self,
         *,
-        base_url: str = "http://127.0.0.1:11434",
-        model: str = "qwen2.5:3b",
-        timeout: float = 30.0,
+        base_url: str | None = None,
+        model: str | None = None,
+        timeout: float | None = None,
         cache: SqliteStore | None = None,
     ) -> None:
-        self.base_url = base_url.rstrip("/")
-        self.model = model
-        self.timeout = timeout
+        llm_cfg: Mapping[str, object] = {}
+        try:
+            agent_cfg = load_agent(config_dir() / "agent.yaml")
+            llm_cfg = agent_cfg.reasoning.llm
+        except (ConfigError, FileNotFoundError, OSError):
+            llm_cfg = {}
+
+        resolved_url = base_url or os.getenv("OLLAMA_BASE_URL") or str(llm_cfg.get("endpoint") or "http://127.0.0.1:11434")
+        resolved_model = model or os.getenv("OLLAMA_MODEL") or str(llm_cfg.get("model") or "qwen2.5:3b")
+        if timeout is not None:
+            resolved_timeout = timeout
+        else:
+            raw_timeout = llm_cfg.get("timeout_seconds")
+            resolved_timeout = float(raw_timeout) if isinstance(raw_timeout, (int, float)) else 30.0
+
+        self.base_url = resolved_url.rstrip("/")
+        self.model = resolved_model
+        self.timeout = resolved_timeout
         self.cache = cache
 
     def _call_ollama(
@@ -73,7 +89,10 @@ class OllamaReasoning:
             timeout=self.timeout,
         )
         resp.raise_for_status()
-        raw_text = resp.json().get("response", "")
+        payload = resp.json()
+        if not isinstance(payload, dict) or not isinstance(payload.get("response", ""), str):
+            raise TypeError("Malformed Ollama response payload")
+        raw_text = payload.get("response", "")
         parsed = parse_json_output(raw_text)
         try:
             validated = schema.model_validate(parsed)
@@ -179,7 +198,13 @@ class FreeTierLLMReasoning(OllamaReasoning):
                 timeout=self.timeout,
             )
             resp.raise_for_status()
-            raw_text = resp.json()["choices"][0]["message"]["content"]
+            payload = resp.json()
+            try:
+                raw_text = payload["choices"][0]["message"]["content"]
+            except (KeyError, IndexError, TypeError) as exc:
+                raise ValueError(f"Malformed Groq response payload: {exc}") from exc
+            if not isinstance(raw_text, str):
+                raise ValueError("Malformed Groq response payload: content must be a string")
         else:
             resp = httpx.post(
                 f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent",
@@ -195,7 +220,13 @@ class FreeTierLLMReasoning(OllamaReasoning):
                 timeout=self.timeout,
             )
             resp.raise_for_status()
-            raw_text = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+            payload = resp.json()
+            try:
+                raw_text = payload["candidates"][0]["content"]["parts"][0]["text"]
+            except (KeyError, IndexError, TypeError) as exc:
+                raise ValueError(f"Malformed Gemini response payload: {exc}") from exc
+            if not isinstance(raw_text, str):
+                raise ValueError("Malformed Gemini response payload: text must be a string")
 
         parsed = parse_json_output(raw_text)
         try:

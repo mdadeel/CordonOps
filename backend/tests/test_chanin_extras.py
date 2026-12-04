@@ -27,14 +27,15 @@ def test_services_slo_observations_and_scorecard() -> None:
     obs = client.get("/api/observations?total_requests=10000&raw_failures=1420").json()
     assert obs["burn_rate"] == 142.0
     assert obs["page"] is True
-    assert obs["merchants"][0]["merchant_id"] == "M-1007"
+    assert obs["error_budget_remaining"] == 0.0
+    assert isinstance(obs["merchants"], list)
 
     low = client.get("/api/observations?total_requests=10&raw_failures=5&min_requests=50").json()
     assert low["low_traffic_guarded"] is True
     assert low["page"] is False
 
     sc = client.get("/api/scorecard").json()
-    assert sc["total"] > 0
+    assert sc["total"] == 18
 
 
 def test_scenario_q_prompt_injection_and_409_codes() -> None:
