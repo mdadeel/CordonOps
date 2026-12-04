@@ -295,14 +295,21 @@ function normalizeIncident(raw: unknown): Incident {
   }
 }
 
-export async function getIncidents(): Promise<Incident[]> {
+type IncidentLoad = { incidents: Incident[]; source: 'live' | 'sample' }
+
+async function loadIncidentsWithSource(): Promise<IncidentLoad> {
   try {
     const data = await requestJson<{ incidents?: unknown[] }>('/api/incidents')
-    return (data.incidents ?? []).map(normalizeIncident)
+    const rawIncidents = Array.isArray(data.incidents) ? data.incidents : []
+    return { incidents: rawIncidents.map(normalizeIncident), source: 'live' }
   } catch (err) {
-    if (isNetworkError(err)) return SAMPLE.incidents
+    if (isNetworkError(err)) return { incidents: SAMPLE.incidents, source: 'sample' }
     throw err
   }
+}
+
+export async function getIncidents(): Promise<Incident[]> {
+  return (await loadIncidentsWithSource()).incidents
 }
 
 export async function getIncident(id: string): Promise<Incident | undefined> {
@@ -320,29 +327,32 @@ export async function getIncident(id: string): Promise<Incident | undefined> {
   }
 }
 
+function approvalsForIncidents(incidents: Incident[]): Approval[] {
+  return incidents
+    .filter((inc) => inc.status === 'AWAITING_APPROVAL' || inc.chain?.outcome === 'refused')
+    .map((inc) => ({
+      id: `APR-${inc.id}`,
+      incidentId: inc.id,
+      action: 'open_revert_pr',
+      target: inc.attribution?.object ?? inc.indicator.blast,
+      chain: inc.chain ?? {
+        outcome: 'refused',
+        guard: 'approval',
+        code: 'APPROVAL_REQUIRED',
+        text: 'Awaiting operator approval before execution.',
+        evidence: {},
+        decisions: [],
+      },
+      retryAt: null,
+      synthetic: false,
+      status: inc.status,
+      approvalGranted: inc.approvalGranted,
+    }))
+}
+
 export async function getApprovals(): Promise<Approval[]> {
   try {
-    const incidents = await getIncidents()
-    return incidents
-      .filter((inc) => inc.status === 'AWAITING_APPROVAL' || inc.chain?.outcome === 'refused')
-      .map((inc) => ({
-        id: `APR-${inc.id}`,
-        incidentId: inc.id,
-        action: 'open_revert_pr',
-        target: inc.attribution?.object ?? inc.indicator.blast,
-        chain: inc.chain ?? {
-          outcome: 'refused',
-          guard: 'approval',
-          code: 'APPROVAL_REQUIRED',
-          text: 'Awaiting operator approval before execution.',
-          evidence: {},
-          decisions: [],
-        },
-        retryAt: null,
-        synthetic: false,
-        status: inc.status,
-        approvalGranted: inc.approvalGranted,
-      }))
+    return approvalsForIncidents(await getIncidents())
   } catch (err) {
     if (isNetworkError(err)) return SAMPLE.approvals
     throw err
@@ -350,25 +360,20 @@ export async function getApprovals(): Promise<Approval[]> {
 }
 
 export async function getSample(): Promise<SampleData> {
-  try {
-    const [incidents, approvals, slo] = await Promise.all([
-      getIncidents(),
-      getApprovals(),
-      getSloConfig().catch(() => null),
-    ])
-    const firstSvc = slo?.services ? Object.values(slo.services)[0] : undefined
-    const objective = firstSvc?.objective ?? incidents[0]?.indicator.objective ?? SAMPLE.objective
-    const win = incidents[0]?.window ?? SAMPLE.window
-    return {
-      objective,
-      window: win,
-      incidents,
-      approvals,
-      source: 'live',
-    }
-  } catch (err) {
-    if (isNetworkError(err)) return { ...SAMPLE, source: 'sample' }
-    throw err
+  const [{ incidents, source }, slo] = await Promise.all([
+    loadIncidentsWithSource(),
+    getSloConfig().catch(() => null),
+  ])
+  const approvals = approvalsForIncidents(incidents)
+  const firstSvc = slo?.services ? Object.values(slo.services)[0] : undefined
+  const objective = firstSvc?.objective ?? incidents[0]?.indicator.objective ?? SAMPLE.objective
+  const win = incidents[0]?.window ?? SAMPLE.window
+  return {
+    objective,
+    window: win,
+    incidents,
+    approvals,
+    source,
   }
 }
 

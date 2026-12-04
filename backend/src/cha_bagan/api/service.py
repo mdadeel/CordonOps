@@ -386,6 +386,10 @@ def load_and_evaluate_scenario(
                 }
             )
 
+    raw_narrative = narration.get("summary") if isinstance(narration, dict) else None
+    narrative_summary = " ".join(raw_narrative.split()) if isinstance(raw_narrative, str) else ""
+    failure_mode = attr_groups[0].mode if attr_groups else None
+
     incident_id = forced_incident_id or f"INC-{scenario.letter}-{uuid.uuid4().hex[:6].upper()}"
     if not is_burning:
         status = "RESOLVED"
@@ -494,6 +498,10 @@ def load_and_evaluate_scenario(
             "previous_value": attribution.previous_value,
             "current_value": attribution.current_value,
             "change_id": attr_change_id,
+            "mode": failure_mode.mode if failure_mode else None,
+            "metric": failure_mode.distinguishing_metric if failure_mode else None,
+            "note": failure_mode.note if failure_mode else "",
+            "narrative": narrative_summary,
             "decline_reasons": list(attribution.decline_reasons),
             "evidence": [asdict(e) for e in attribution.evidence],
             "gaps": [asdict(g) for g in bundle.gaps],
@@ -662,22 +670,51 @@ def approve_incident(incident_id: str, actor: str = "operator", store: SqliteSto
     inc = get_ui_incident(incident_id, store)
     if inc is None:
         raise KeyError(incident_id)
-    inc["approval_granted"] = True
-    if inc.get("is_burning") and (inc.get("attribution") or {}).get("status") == "attributed":
-        slo_cfg = load_slo(config_dir() / "slo.yaml")
-        agent_cfg = load_agent(config_dir() / "agent.yaml")
-        chain_doc, chain_res = _evaluate_safety_chain(
-            inc,
-            slo_cfg,
-            agent_cfg,
-            idempotency_key=f"preview-{incident_id}",
-            approval_granted=True,
+
+    attr = inc.get("attribution") or {}
+    if not inc.get("is_burning") or attr.get("status") != "attributed":
+        raise ConflictError(
+            "INSUFFICIENT_EVIDENCE",
+            "Cannot approve remediation without a burning incident and an attributed cause.",
         )
-        inc["chain"] = chain_doc
-        inc["audit"] = chain_res.audit_summary()
+
+    target_obj = attr.get("object_ref") or "DestinationRule/ledger-service"
+    slo_cfg = load_slo(config_dir() / "slo.yaml")
+    agent_cfg = load_agent(config_dir() / "agent.yaml")
+    chain_doc, chain_res = _evaluate_safety_chain(
+        inc,
+        slo_cfg,
+        agent_cfg,
+        idempotency_key=f"preview-{incident_id}",
+        approval_granted=True,
+    )
+    inc["chain"] = chain_doc
+    inc["audit"] = chain_res.audit_summary()
+
+    if chain_res.outcome != "allowed":
+        code = chain_res.reason_code or "SAFETY_GATE_BLOCKED"
+        message = chain_res.reason_text or "Blocked by safety chain"
+        inc["approval_granted"] = False
+        inc.pop("approval_binding", None)
+        inc["last_conflict"] = {"code": code, "message": message, "evidence": dict(chain_res.evidence)}
+        svc = inc["indicator"].get("service", "payments-api")
+        store.save_incident(incident_id, inc["scenario_id"], svc, inc["status"], inc)
+        _append_audit(store, incident_id, "action_refused", f"safety:{code}", inc["last_conflict"])
+        raise ConflictError(code, message, inc["last_conflict"])
+
+    approval_binding = {"action": "open_revert_pr", "target": target_obj, "actor": actor}
+    inc["approval_granted"] = True
+    inc["approval_binding"] = approval_binding
+    inc["last_conflict"] = None
     svc = inc["indicator"].get("service", "payments-api")
     store.save_incident(incident_id, inc["scenario_id"], svc, inc["status"], inc)
-    _append_audit(store, incident_id, "approval_requested", actor, {"approved": True})
+    _append_audit(
+        store,
+        incident_id,
+        "approval_requested",
+        actor,
+        {"approved": True, "approval_binding": approval_binding},
+    )
     return inc
 
 
@@ -728,6 +765,26 @@ def execute_incident(
         _append_audit(store, incident_id, "action_refused", f"safety:{code}", inc["last_conflict"])
         raise ConflictError(code, msg, inc["last_conflict"])
 
+    approval_binding = inc.get("approval_binding")
+    if (
+        not inc.get("approval_granted")
+        or not isinstance(approval_binding, dict)
+        or approval_binding.get("action") != "open_revert_pr"
+        or approval_binding.get("target") != target_obj
+        or not str(approval_binding.get("actor") or "").strip()
+    ):
+        code = "APPROVAL_BINDING_MISMATCH"
+        details = {
+            "expected_action": "open_revert_pr",
+            "expected_target": target_obj,
+            "approval_binding": approval_binding,
+        }
+        message = "A current approval bound to this remediation action and target is required."
+        inc["last_conflict"] = {"code": code, "message": message, "evidence": details}
+        store.save_incident(incident_id, inc["scenario_id"], svc, inc["status"], inc)
+        _append_audit(store, incident_id, "action_refused", f"safety:{code}", inc["last_conflict"])
+        raise ConflictError(code, message, details)
+
     action_payload = {
         "action": "open_revert_pr",
         "target": target_obj,
@@ -766,6 +823,9 @@ def verify_incident(
     inc = get_ui_incident(incident_id, store)
     if inc is None:
         raise KeyError(incident_id)
+    if inc.get("status") != "VERIFYING" and not inc.get("remediation_result"):
+        raise ConflictError("EXECUTION_REQUIRED", "Cannot verify before remediation executes.")
+
     inc["verified"] = {"cause_reverted": cause_reverted, "symptom_cleared": symptom_cleared}
     svc = inc["indicator"].get("service", "payments-api")
     store.save_incident(incident_id, inc["scenario_id"], svc, inc["status"], inc)
@@ -779,11 +839,16 @@ def close_incident(incident_id: str, actor: str = "operator", store: SqliteStore
     if inc is None:
         raise KeyError(incident_id)
     ver = inc.get("verified", {})
-    if not (ver.get("cause_reverted") and ver.get("symptom_cleared")):
+    execution_complete = inc.get("status") == "VERIFYING" or bool(inc.get("remediation_result"))
+    if not execution_complete or not (ver.get("cause_reverted") and ver.get("symptom_cleared")):
         raise ConflictError(
             "VERIFICATION_REQUIRED",
-            "Two-stage verification required: both cause_reverted and symptom_cleared must be true before closing.",
-            {"verified": ver},
+            "Remediation execution and two-stage verification are required before closing.",
+            {
+                "status": inc.get("status"),
+                "remediation_executed": bool(inc.get("remediation_result")),
+                "verified": ver,
+            },
         )
     inc["status"] = "RESOLVED"
     svc = inc["indicator"].get("service", "payments-api")
@@ -875,7 +940,13 @@ def set_incident_autonomy(
         inc["chain"] = chain_doc
     svc = inc["indicator"].get("service", "payments-api")
     store.save_incident(incident_id, inc["scenario_id"], svc, inc["status"], inc)
-    _append_audit(store, incident_id, "autonomy_changed", actor, {"autonomy_level": level})
+    _append_audit(
+        store,
+        incident_id,
+        "plan_proposed",
+        actor,
+        {"code": "autonomy_changed", "autonomy_level": level},
+    )
     return inc
 
 
@@ -901,12 +972,18 @@ def override_incident_decision(
         attr["note"] = note
     attr["status"] = "attributed"
     inc["attribution"] = attr
-    inc["operator_correction"] = {"object_ref": object_ref, "field": field, "note": note, "actor": actor}
+    inc["operator_correction"] = {
+        "code": "operator_correction",
+        "object_ref": object_ref,
+        "field": field,
+        "note": note,
+        "actor": actor,
+    }
     if inc.get("status") == "NEEDS_REVIEW":
         inc["status"] = "AWAITING_APPROVAL"
     svc = inc["indicator"].get("service", "payments-api")
     store.save_incident(incident_id, inc["scenario_id"], svc, inc["status"], inc)
-    _append_audit(store, incident_id, "operator_correction", actor, inc["operator_correction"])
+    _append_audit(store, incident_id, "cause_attributed", actor, inc["operator_correction"])
     return inc
 
 

@@ -1,10 +1,11 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { resetDemo, setKillSwitch, setReasoningAdapter, type ReasoningMode } from '../api/client'
 import { useKillSwitch, useNotifications, useReadyStatus, useReasoningAdapter, useSample } from '../api/queries'
 import { fmtLocal, fmtPct } from '../lib/format'
 import { ActiveRoleContext, type ActiveRole } from '../lib/role'
 import { navigate } from '../lib/route'
+import type { NotificationItem } from '../types'
 import { Badge } from './ui'
 
 type NavKey = 'incidents' | 'approvals' | 'budget' | 'scorecard'
@@ -25,14 +26,73 @@ function NavLink({ item, current }: { item: (typeof NAV)[number]; current: boole
         event.preventDefault()
         navigate(item.path)
       }}
-      className={`flex items-center whitespace-nowrap rounded-md px-2.5 py-1.5 text-sm ${
+      className={`flex min-h-11 items-center whitespace-nowrap rounded-md px-3 text-sm md:min-h-0 md:px-2.5 md:py-1.5 ${
         current
-          ? 'bg-slate-900 font-medium text-white md:bg-slate-100 md:text-slate-900'
+          ? 'bg-slate-900 font-medium text-white md:bg-slate-100 md:font-semibold md:text-slate-900'
           : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
       }`}
     >
       {item.label}
     </a>
+  )
+}
+
+function NotificationsMenu({ items }: { items: NotificationItem[] }) {
+  const detailsRef = useRef<HTMLDetailsElement>(null)
+
+  useEffect(() => {
+    const el = detailsRef.current
+    if (!el) return
+    const close = () => el.removeAttribute('open')
+    const onPointerDown = (event: PointerEvent) => {
+      if (el.open && !el.contains(event.target as Node)) close()
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && el.open) {
+        close()
+        el.querySelector('summary')?.focus()
+      }
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [])
+
+  return (
+    <details ref={detailsRef} className="relative">
+      <summary
+        aria-label={`Notifications (${items.length})`}
+        className="flex cursor-pointer list-none items-center gap-1.5 rounded border border-slate-200 bg-white px-2 py-1 text-slate-700 hover:bg-slate-50"
+      >
+        Alerts
+        <span className="rounded bg-slate-900 px-1 text-[10px] font-semibold tabular-nums text-white">
+          {items.length}
+        </span>
+      </summary>
+      <div className="absolute right-0 z-30 mt-1 w-72 max-w-[calc(100vw-2rem)] rounded-md border border-slate-200 bg-white p-2 shadow-md">
+        <p className="border-b border-slate-100 pb-1 text-xs font-semibold text-slate-900">In-app notifications</p>
+        {items.length === 0 ? (
+          <p className="py-2 text-xs text-slate-500">No notifications recorded.</p>
+        ) : (
+          <ul className="max-h-56 divide-y divide-slate-100 overflow-auto">
+            {items.slice(0, 8).map((n, idx) => (
+              <li key={`${n.timestamp}-${idx}`} className="py-1.5 text-[11px]">
+                <div className="flex justify-between gap-2 font-mono text-slate-700">
+                  <span className="truncate">{String(n.payload?.incident_id ?? n.channel)}</span>
+                  <span className="shrink-0 text-slate-400">{fmtLocal(n.timestamp)}</span>
+                </div>
+                <p className="text-slate-600">
+                  {String(n.payload?.severity ?? '')} · {String(n.payload?.status ?? '')}
+                </p>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </details>
   )
 }
 
@@ -59,7 +119,7 @@ function SidebarControls({
           value={mode}
           disabled={modePending}
           onChange={(e) => onSwitchMode(e.target.value as ReasoningMode)}
-          className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800"
+          className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-800"
         >
           <option value="rules">rules (deterministic)</option>
           <option value="llm">llm (bounded + fallback)</option>
@@ -101,6 +161,7 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
   const [role, setRole] = useState<ActiveRole>('operator')
   const [confirmKind, setConfirmKind] = useState<'reset' | 'kill' | null>(null)
   const confirmDialogRef = useRef<HTMLDialogElement>(null)
+  const confirmOpenerRef = useRef<HTMLElement | null>(null)
   const { data: sample } = useSample()
   const { data: ks } = useKillSwitch()
   const { data: reasoning } = useReasoningAdapter()
@@ -108,6 +169,8 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
   const { data: notifications } = useNotifications()
 
   const openConfirm = (kind: 'reset' | 'kill') => {
+    confirmOpenerRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null
     setConfirmKind(kind)
     confirmDialogRef.current?.showModal()
   }
@@ -142,7 +205,7 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
 
   const ksActive = Boolean(ks?.active)
   const mode = reasoning?.mode ?? 'rules'
-  const isLive = sample?.source !== 'sample'
+  const isLive = sample?.source === 'live'
   const controlError =
     (toggleKs.error as Error | null)?.message ??
     (switchMode.error as Error | null)?.message ??
@@ -176,13 +239,28 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
         </a>
 
         {/* Desktop sidebar: sticky full-height with non-scrolling pinned footer */}
-        <aside className="sidebar hidden w-60 shrink-0 flex-col border-r border-slate-200 bg-white md:sticky md:top-0 md:flex md:h-screen md:overflow-hidden">
-          <div className="shrink-0 px-5 py-4">
-            <p className="text-sm font-semibold tracking-tight text-slate-900">Cha-Bagan Ops</p>
-            <p className="text-xs text-slate-500">Operator console</p>
+        <aside
+          aria-label="Console navigation"
+          className="sidebar hidden w-60 shrink-0 flex-col border-r border-slate-200 bg-white md:sticky md:top-0 md:flex md:h-screen md:overflow-hidden"
+        >
+          <div className="shrink-0 px-4 py-4">
+            <a
+              href="#/incidents"
+              onClick={(e) => {
+                e.preventDefault()
+                navigate('/incidents')
+              }}
+              className="-mx-1 block rounded px-1 py-0.5 hover:bg-slate-50"
+            >
+              <span className="block text-sm font-semibold tracking-tight text-slate-900">Cha-Bagan Ops</span>
+              <span className="block text-xs text-slate-500">Operator console</span>
+            </a>
           </div>
-          <nav aria-label="Primary" className="min-h-0 flex-1 overflow-y-auto px-3">
-            <ul className="space-y-0.5">
+          <nav aria-label="Primary" className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
+            <p className="px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+              Workspace
+            </p>
+            <ul className="space-y-1">
               {NAV.map((item) => (
                 <li key={item.key}>
                   <NavLink item={item} current={item.key === active} />
@@ -198,11 +276,11 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
         <div className="flex min-w-0 flex-1 flex-col">
           {/* Mobile top bar */}
           <div className="border-b border-slate-200 bg-white md:hidden">
-            <div className="flex items-center justify-between px-4 pt-3">
+            <div className="flex items-baseline justify-between gap-2 px-4 pt-3">
               <p className="text-sm font-semibold tracking-tight text-slate-900">Cha-Bagan Ops</p>
-              <Badge tone={isLive ? 'green' : 'amber'}>{isLive ? 'Live API' : 'Offline fallback'}</Badge>
+              <p className="text-[11px] text-slate-500">Operator console</p>
             </div>
-            <nav aria-label="Primary mobile" className="flex gap-1 overflow-x-auto px-3 pb-2 pt-2">
+            <nav aria-label="Primary mobile" className="-mx-1 flex gap-1 overflow-x-auto px-3 pb-2 pt-2">
               {NAV.map((item) => (
                 <NavLink key={item.key} item={item} current={item.key === active} />
               ))}
@@ -217,85 +295,71 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
             </details>
           </div>
 
-          {/* Sticky topbar with status on the left and role + kill switch aligned right */}
-          <header className="topbar sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white/95 px-4 py-2.5 backdrop-blur-xs md:px-8">
-            <div className="flex flex-wrap items-center gap-2 text-sm text-slate-600">
-              <span>
-                Edge objective <span className="font-mono">{sample ? fmtPct(sample.objective, 1) : '—'}</span> over 30d
-              </span>
-              <Badge tone={isLive ? 'green' : 'amber'}>{isLive ? 'SQLite WAL · Live' : 'Offline fallback'}</Badge>
-              {ready?.adapters && (
-                <span className="hidden font-mono text-xs text-slate-500 xl:inline">
-                  {ready.adapters.metrics}/{mode}/{ready.adapters.remediation}
+          {/* Sticky topbar: aligned with the content column, status left, controls right */}
+          <header className="topbar sticky top-0 z-20 border-b border-slate-200 bg-white/95 backdrop-blur-xs">
+            <div className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-2.5 md:px-8">
+              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm text-slate-600">
+                <span className="whitespace-nowrap">
+                  Edge objective{' '}
+                  <span className="font-mono tabular-nums">{sample ? fmtPct(sample.objective, 1) : '—'}</span> over
+                  30d
                 </span>
-              )}
-              {pendingApprovals > 0 && (
-                <a href="#/approvals" className="text-xs font-medium text-amber-800 underline-offset-2 hover:underline">
-                  {pendingApprovals} awaiting approval
-                </a>
-              )}
-            </div>
+                <Badge tone={isLive ? 'green' : 'amber'}>{isLive ? 'SQLite WAL · Live' : 'Offline fallback'}</Badge>
+                {ready?.adapters && (
+                  <span className="hidden font-mono text-xs text-slate-500 lg:inline">
+                    {ready.adapters.metrics}/{mode}/{ready.adapters.remediation}
+                  </span>
+                )}
+                {pendingApprovals > 0 && (
+                  <a
+                    href="#/approvals"
+                    className="text-xs font-medium text-amber-800 underline-offset-2 hover:underline"
+                  >
+                    {pendingApprovals} awaiting approval
+                  </a>
+                )}
+              </div>
 
-            <div className="ml-auto flex flex-wrap items-center gap-2 text-xs text-slate-600">
-              <span className="topbar-clock hidden text-slate-500 sm:inline">Asia/Dhaka (+06:00)</span>
-              <details className="relative">
-                <summary className="cursor-pointer list-none rounded border border-slate-200 bg-white px-2 py-1 text-slate-700 hover:bg-slate-50">
-                  Alerts ({recentNotifs.length})
-                </summary>
-                <div className="absolute right-0 z-30 mt-1 w-72 rounded-md border border-slate-200 bg-white p-2 shadow-md">
-                  <p className="border-b border-slate-100 pb-1 text-xs font-semibold text-slate-900">In-app notifications</p>
-                  {recentNotifs.length === 0 ? (
-                    <p className="py-2 text-xs text-slate-500">No notifications recorded.</p>
-                  ) : (
-                    <ul className="max-h-56 divide-y divide-slate-100 overflow-auto">
-                      {recentNotifs.slice(0, 8).map((n, idx) => (
-                        <li key={`${n.timestamp}-${idx}`} className="py-1.5 text-[11px]">
-                          <div className="flex justify-between font-mono text-slate-700">
-                            <span>{String(n.payload?.incident_id ?? n.channel)}</span>
-                            <span className="text-slate-400">{fmtLocal(n.timestamp)}</span>
-                          </div>
-                          <p className="text-slate-600">
-                            {String(n.payload?.severity ?? '')} · {String(n.payload?.status ?? '')}
-                          </p>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              </details>
-              <label className="flex items-center gap-1.5">
-                <span className="sr-only">Active role</span>
-                <select
-                  id="active-role"
-                  aria-label="Active role"
-                  value={role}
-                  onChange={(e) => setRole(e.target.value as ActiveRole)}
-                  className="rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-800"
+              <div className="ml-auto flex items-center gap-2 text-xs text-slate-600">
+                <NotificationsMenu items={recentNotifs} />
+                <label className="flex items-center gap-1.5">
+                  <span className="sr-only">Active role</span>
+                  <select
+                    id="active-role"
+                    aria-label="Active role"
+                    title="Role IDs: operator, sre-lead, viewer"
+                    value={role}
+                    onChange={(e) => setRole(e.target.value as ActiveRole)}
+                    className="max-w-[9.5rem] rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-800"
+                  >
+                    <option value="operator">SRE on call</option>
+                    <option value="sre-lead">Platform engineer</option>
+                    <option value="viewer">Observer (403)</option>
+                  </select>
+                </label>
+                <button
+                  type="button"
+                  aria-pressed={ksActive}
+                  onClick={() => openConfirm('kill')}
+                  disabled={toggleKs.isPending}
+                  className={`whitespace-nowrap rounded px-2.5 py-1 font-mono text-xs font-medium ${
+                    ksActive
+                      ? 'bg-red-600 text-white hover:bg-red-700'
+                      : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
                 >
-                  <option value="operator">SRE on call (operator)</option>
-                  <option value="sre-lead">Platform engineer (sre-lead)</option>
-                  <option value="viewer">Observer (viewer · 403)</option>
-                </select>
-              </label>
-              <button
-                type="button"
-                aria-pressed={ksActive}
-                onClick={() => openConfirm('kill')}
-                disabled={toggleKs.isPending}
-                className={`ui-button--secondary whitespace-nowrap rounded px-2.5 py-1 font-mono text-xs font-medium ${
-                  ksActive
-                    ? 'bg-red-600 text-white hover:bg-red-700'
-                    : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
-                }`}
-              >
-                Kill switch: {ksActive ? 'ACTIVE' : 'ARMED'}
-              </button>
+                  Kill switch: {ksActive ? 'ACTIVE' : 'ARMED'}
+                </button>
+              </div>
             </div>
           </header>
 
           <dialog
             ref={confirmDialogRef}
-            onClose={() => setConfirmKind(null)}
+            onClose={() => {
+              setConfirmKind(null)
+              confirmOpenerRef.current?.focus()
+            }}
             className="m-auto w-full max-w-md rounded-md border border-slate-200 bg-white p-5 shadow-lg backdrop:bg-slate-900/40"
           >
             {confirmKind === 'reset' && (

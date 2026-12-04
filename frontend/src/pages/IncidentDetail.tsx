@@ -30,6 +30,29 @@ import { fmtBurn, fmtInt, fmtLocal, fmtPct, fmtUtc } from '../lib/format'
 import { EVIDENCE_KIND_LABEL, guardLabel, modeLabel } from '../lib/labels'
 import type { Attribution, Chain, Incident } from '../types'
 
+function approvalBlockReason(
+  incident: Incident,
+  chain: Chain | null,
+): { code: string; message: string } | null {
+  if (
+    chain?.outcome === 'refused' &&
+    chain.code !== 'APPROVAL_REQUIRED' &&
+    chain.code !== 'HELD_FOR_APPROVAL'
+  ) {
+    return {
+      code: chain.code || 'SAFETY_GATE_BLOCKED',
+      message: chain.text || 'A safety guard refused this remediation.',
+    }
+  }
+  if (incident.status !== 'RESOLVED' && incident.attribution?.status !== 'attributed') {
+    return {
+      code: 'INSUFFICIENT_EVIDENCE',
+      message: 'Cannot approve remediation without a burning incident and an attributed cause.',
+    }
+  }
+  return null
+}
+
 function nextStep(incident: Incident, chain: Chain | null, retryAt: string | null): string {
   if (chain?.outcome === 'refused') {
     const retry = retryAt ? ` Retry after ${fmtLocal(retryAt)}.` : ''
@@ -291,7 +314,14 @@ export function IncidentDetail({ id }: { id: string }) {
       setConflict(null)
       invalidate()
     },
-    onError: onActionError,
+    onError: (err) => {
+      onActionError(err)
+      if (err instanceof ApiError && err.status === 409) {
+        void qc.invalidateQueries({ queryKey: ['incident', id] })
+        void qc.invalidateQueries({ queryKey: ['incidents'] })
+        void qc.invalidateQueries({ queryKey: ['approvals'] })
+      }
+    },
   })
 
   const executeMut = useMutation({
@@ -384,6 +414,7 @@ export function IncidentDetail({ id }: { id: string }) {
   const { indicator, chain, attribution } = incident
   const approval = approvals?.find((item) => item.incidentId === incident.id) ?? null
   const retryAt = approval?.retryAt ?? null
+  const approvalBlock = approvalBlockReason(incident, chain)
 
   return (
     <div className="space-y-6">
@@ -659,6 +690,12 @@ export function IncidentDetail({ id }: { id: string }) {
                 <span className="text-slate-400">→</span>
                 <Badge tone={incident.status === 'RESOLVED' ? 'green' : 'neutral'}>4. Close</Badge>
               </div>
+              {approvalBlock && (
+                <div role="alert" className="rounded border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
+                  <p className="font-mono font-semibold">Approval blocked · {approvalBlock.code}</p>
+                  <p className="mt-1">{approvalBlock.message}</p>
+                </div>
+              )}
               {conflict && (
                 <div role="alert" className="rounded border border-red-300 bg-red-50 p-3 text-xs text-red-900">
                   <p className="font-mono font-semibold">{conflict.code}</p>
@@ -678,7 +715,12 @@ export function IncidentDetail({ id }: { id: string }) {
               )}
               <div className="flex flex-wrap gap-2">
                 <Button
-                  disabled={approveMut.isPending || incident.approvalGranted || incident.status === 'RESOLVED'}
+                  disabled={
+                    approveMut.isPending ||
+                    incident.approvalGranted ||
+                    incident.status === 'RESOLVED' ||
+                    Boolean(approvalBlock)
+                  }
                   onClick={() => approveMut.mutate()}
                 >
                   {incident.approvalGranted ? 'Approved' : 'Approve'}

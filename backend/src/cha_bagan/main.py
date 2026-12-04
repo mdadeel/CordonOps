@@ -194,6 +194,43 @@ def approve_and_execute(incident_id: str, body: ApproveRequest) -> dict[str, obj
     if guard:
         raise HTTPException(status_code=409, detail=f"Safety gate refused execution: {guard}")
 
+    # The unprefixed legacy endpoint can also receive incidents created by the newer /api flow.
+    # Do not let its combined approve-and-execute action override a persisted safety refusal.
+    approval_only_codes = {"APPROVAL_REQUIRED", "HELD_FOR_APPROVAL"}
+    prior_chain = payload.get("chain")
+    if isinstance(prior_chain, dict) and prior_chain.get("outcome") == "refused":
+        prior_code = str(prior_chain.get("code") or "SAFETY_GATE_BLOCKED")
+        if prior_code not in approval_only_codes:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Safety gate refused approval: {prior_code}: {prior_chain.get('text', '')}",
+            )
+
+    if isinstance(payload.get("attribution"), dict) and isinstance(payload.get("changes"), list):
+        # Keep API incidents on the bound-approval path; the legacy combined endpoint must not
+        # perform a separate unbound remediation or skip the newer two-stage verification.
+        idem_key = body.idempotency_key or f"remediate-{incident_id}"
+        try:
+            service.approve_incident(incident_id, actor=body.actor, store=store)
+            result = service.execute_incident(
+                incident_id,
+                idempotency_key=idem_key,
+                actor=body.actor,
+                store=store,
+            )
+        except service.ConflictError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail={"code": exc.code, "message": exc.message, "details": exc.details},
+            ) from exc
+        api_incident = result["incident"]
+        return {
+            "incident_id": incident_id,
+            "status": api_incident["status"],
+            "remediation": api_incident.get("remediation_result"),
+            "verification": None,
+        }
+
     idem_key = body.idempotency_key or f"remediate-{incident_id}"
     action = {
         "action": "open_revert_pr",
