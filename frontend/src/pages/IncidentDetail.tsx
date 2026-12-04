@@ -19,6 +19,7 @@ import {
   EmptyState,
   Field,
   Kpi,
+  MeterBar,
   Mono,
   Panel,
   SeverityBadge,
@@ -446,8 +447,17 @@ export function IncidentDetail({ id }: { id: string }) {
 
           <Panel id="indicator" title="Indicator" description="User-visible rate after exclusions, measured at the edge.">
             <dl className="grid grid-cols-2 gap-3 md:grid-cols-4">
-              <Kpi label="Burn rate" value={fmtBurn(indicator.burn)} sub="user-visible ÷ budget" />
-              <Kpi label="User-visible error rate" value={fmtPct(indicator.uvErrorRate, 2)} />
+              <Kpi
+                label="Burn rate"
+                value={fmtBurn(indicator.burn)}
+                tone={indicator.burn >= 14.4 ? 'red' : indicator.burn >= 2 ? 'amber' : 'green'}
+                sub="user-visible ÷ budget"
+              />
+              <Kpi
+                label="User-visible error rate"
+                value={fmtPct(indicator.uvErrorRate, 2)}
+                tone={indicator.uvErrorRate >= 0.01 ? 'red' : indicator.uvErrorRate > 0.001 ? 'amber' : 'green'}
+              />
               <Kpi label="Raw error rate" value={fmtPct(indicator.rawErrorRate, 2)} sub="before exclusions" />
               <Kpi
                 label="Failed requests"
@@ -455,6 +465,41 @@ export function IncidentDetail({ id }: { id: string }) {
                 sub={`of ${fmtInt(indicator.requests)} user-visible`}
               />
             </dl>
+            <div className="mt-4 rounded-md border border-slate-200 bg-slate-50/70 p-3 text-xs">
+              <div className="flex items-center justify-between font-medium text-slate-700">
+                <span>Signal vs. noise (exclusion filtering)</span>
+                <span className="font-mono text-slate-500">
+                  {fmtPct(indicator.uvErrorRate, 2)} signal vs {fmtPct(indicator.rawErrorRate, 2)} raw
+                </span>
+              </div>
+              {(() => {
+                const rateMax = Math.max(indicator.rawErrorRate, indicator.uvErrorRate, 0.0001)
+                return (
+                  <div className="mt-2 space-y-1.5">
+                    <div className="grid grid-cols-[6.5rem_1fr_4rem] items-center gap-2">
+                      <span className="text-slate-600">User-visible</span>
+                      <MeterBar
+                        value={indicator.uvErrorRate}
+                        max={rateMax}
+                        tone={indicator.burn >= 14.4 ? 'red' : indicator.burn >= 2 ? 'amber' : 'green'}
+                        label="User-visible error rate"
+                      />
+                      <span className="text-right font-mono text-slate-800">{fmtPct(indicator.uvErrorRate, 2)}</span>
+                    </div>
+                    <div className="grid grid-cols-[6.5rem_1fr_4rem] items-center gap-2">
+                      <span className="text-slate-500">Raw (noisy)</span>
+                      <MeterBar
+                        value={indicator.rawErrorRate}
+                        max={rateMax}
+                        tone="neutral"
+                        label="Raw error rate before exclusions"
+                      />
+                      <span className="text-right font-mono text-slate-600">{fmtPct(indicator.rawErrorRate, 2)}</span>
+                    </div>
+                  </div>
+                )
+              })()}
+            </div>
             <div className="mt-4 overflow-x-auto">
               <table className="min-w-full divide-y divide-slate-200">
                 <caption className="sr-only">Burn-rate tiers for this incident</caption>
@@ -464,19 +509,40 @@ export function IncidentDetail({ id }: { id: string }) {
                     <Th align="right">Long</Th>
                     <Th align="right">Short</Th>
                     <Th align="right">Factor</Th>
+                    <Th>Threshold meter</Th>
                     <Th>Result</Th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {indicator.ladder.map((tier) => (
-                    <tr key={tier.tier}>
-                      <Td>Tier {tier.tier}</Td>
-                      <Td align="right">{tier.long === null ? 'not covered' : fmtBurn(tier.long)}</Td>
-                      <Td align="right">{tier.short === null ? 'not covered' : fmtBurn(tier.short)}</Td>
-                      <Td align="right">{fmtBurn(tier.factor)}</Td>
-                      <Td>{tier.firing ? <Badge tone="red">Fires · {tier.action}</Badge> : <Badge>Below threshold</Badge>}</Td>
-                    </tr>
-                  ))}
+                  {indicator.ladder.map((tier) => {
+                    const effectiveBurn = Math.max(tier.long ?? 0, tier.short ?? 0)
+                    const meterMax = Math.max(tier.factor * 2, effectiveBurn, 1)
+                    const thresholdPct = (tier.factor / meterMax) * 100
+                    return (
+                      <tr key={tier.tier}>
+                        <Td>Tier {tier.tier}</Td>
+                        <Td align="right">{tier.long === null ? 'not covered' : fmtBurn(tier.long)}</Td>
+                        <Td align="right">{tier.short === null ? 'not covered' : fmtBurn(tier.short)}</Td>
+                        <Td align="right">{fmtBurn(tier.factor)}</Td>
+                        <Td className="min-w-28">
+                          <MeterBar
+                            value={effectiveBurn}
+                            max={meterMax}
+                            tone={tier.firing ? (tier.action === 'page' ? 'red' : 'amber') : 'green'}
+                            thresholdPct={thresholdPct}
+                            label={`Tier ${tier.tier} burn vs ${fmtBurn(tier.factor)} threshold`}
+                          />
+                        </Td>
+                        <Td>
+                          {tier.firing ? (
+                            <Badge tone={tier.action === 'page' ? 'red' : 'amber'}>Fires · {tier.action}</Badge>
+                          ) : (
+                            <Badge tone="green">Below threshold</Badge>
+                          )}
+                        </Td>
+                      </tr>
+                    )
+                  })}
                 </tbody>
               </table>
             </div>
@@ -509,14 +575,32 @@ export function IncidentDetail({ id }: { id: string }) {
             )}
             {indicator.withoutEachExclusion && Object.keys(indicator.withoutEachExclusion).length > 0 && (
               <div className="mt-4 border-t border-slate-100 pt-3">
-                <p className="text-xs font-medium text-slate-600">Burn rate without each exclusion (R1 sensitivity)</p>
-                <div className="mt-2 flex flex-wrap gap-2">
-                  {Object.entries(indicator.withoutEachExclusion).map(([rule, burnVal]) => (
-                    <span key={rule} className="rounded border border-slate-200 bg-slate-50 px-2 py-1 font-mono text-xs text-slate-700">
-                      -{rule}: {fmtBurn(burnVal)} ({fmtInt(indicator.excluded[rule] ?? 0)} reqs)
-                    </span>
-                  ))}
-                </div>
+                <p className="text-xs font-medium text-slate-600">
+                  Burn rate without each exclusion (R1 sensitivity · current {fmtBurn(indicator.burn)})
+                </p>
+                {(() => {
+                  const entries = Object.entries(indicator.withoutEachExclusion).sort((a, b) => b[1] - a[1])
+                  const maxSens = Math.max(indicator.burn, ...entries.map(([, v]) => v), 1)
+                  return (
+                    <div className="mt-2 space-y-2 text-xs">
+                      {entries.map(([rule, burnVal]) => (
+                        <div key={rule} className="grid grid-cols-1 gap-1 sm:grid-cols-[11rem_1fr_9rem] sm:items-center sm:gap-3">
+                          <span className="truncate font-mono text-slate-700">-{rule}</span>
+                          <MeterBar
+                            value={burnVal}
+                            max={maxSens}
+                            tone={burnVal >= 14.4 ? 'red' : burnVal > indicator.burn * 1.1 ? 'amber' : 'sky'}
+                            thresholdPct={(indicator.burn / maxSens) * 100}
+                            label={`Burn rate without ${rule}`}
+                          />
+                          <span className="font-mono text-slate-700 sm:text-right">
+                            {fmtBurn(burnVal)} ({fmtInt(indicator.excluded[rule] ?? 0)} reqs)
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )
+                })()}
               </div>
             )}
           </Panel>

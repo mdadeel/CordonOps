@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { exportSloSpec } from '../api/client'
 import { useIncidents, useSample, useServices, useSloConfig } from '../api/queries'
-import { Badge, Button, EmptyState, Kpi, Panel, Td, Th } from '../components/ui'
+import { Badge, Button, EmptyState, Kpi, MeterBar, Panel, Td, Th } from '../components/ui'
 import { fmtBurn, fmtInt, fmtPct } from '../lib/format'
 
 const DEFAULT_RPS = 100
@@ -97,14 +97,44 @@ export function Budget() {
       )}
 
       <dl className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <Kpi label="Objective" value={fmtPct(objective, 1)} sub="user-visible success" />
+        <Kpi label="Objective" value={fmtPct(objective, 1)} tone="sky" sub="user-visible success" />
         <Kpi label="Allowed failures" value={fmtInt(allowedFailures)} sub={`of ${fmtInt(totalRequests)} requests in ${windowDays} days`} />
         <Kpi
           label="Consumed by worst incident"
           value={worst ? fmtPct(consumed, 2) : '—'}
+          tone={!worst ? 'neutral' : consumed >= 0.75 ? 'red' : consumed >= 0.25 ? 'amber' : 'green'}
           sub={worst ? `${worst.id}: ${fmtInt(worst.indicator.errors)} failures in window` : 'No incidents loaded'}
         />
       </dl>
+
+      {worst && (
+        <Panel
+          title="30-day error budget consumption"
+          description="Share of allowed user-visible failures consumed by the worst active incident (25% warning, 75% critical)."
+        >
+          <div className="space-y-2">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-medium text-slate-700">
+                {worst.id} ({fmtInt(worst.indicator.errors)} / {fmtInt(allowedFailures)} allowed failures)
+              </span>
+              <span className="font-mono font-semibold text-slate-900">{fmtPct(consumed, 2)} consumed</span>
+            </div>
+            <MeterBar
+              value={Math.min(consumed * 100, 100)}
+              max={100}
+              tone={consumed >= 0.75 ? 'red' : consumed >= 0.25 ? 'amber' : 'green'}
+              thresholdPct={25}
+              label={`Error budget consumed ${fmtPct(consumed, 2)}`}
+              heightClass="h-3"
+            />
+            <div className="flex justify-between text-[11px] text-slate-500">
+              <span>0%</span>
+              <span>25% warn</span>
+              <span>100% exhausted</span>
+            </div>
+          </div>
+        </Panel>
+      )}
 
       {worst && (
         <Panel id="ladder" title={`Burn ladder · ${worst.id}`} description="Long and short windows must both burn to fire a tier.">
@@ -117,33 +147,48 @@ export function Budget() {
                   <Th align="right">Long window burn</Th>
                   <Th align="right">Short window burn</Th>
                   <Th align="right">Factor</Th>
+                  <Th>Threshold meter</Th>
                   <Th>Result</Th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {worst.indicator.ladder.map((tier) => (
-                  <tr key={tier.tier}>
-                    <Td>Tier {tier.tier}</Td>
-                    <Td align="right">
-                      <span className="font-mono">{tier.long === null ? 'not covered' : fmtBurn(tier.long)}</span>
-                    </Td>
-                    <Td align="right">
-                      <span className="font-mono">{tier.short === null ? 'not covered' : fmtBurn(tier.short)}</span>
-                    </Td>
-                    <Td align="right">
-                      <span className="font-mono">{fmtBurn(tier.factor)}</span>
-                    </Td>
-                    <Td>
-                      {tier.firing ? (
-                        <Badge tone={tier.action === 'page' ? 'red' : 'amber'}>
-                          Fires · {tier.action === 'page' ? 'page' : tier.action}
-                        </Badge>
-                      ) : (
-                        <Badge>Below threshold</Badge>
-                      )}
-                    </Td>
-                  </tr>
-                ))}
+                {worst.indicator.ladder.map((tier) => {
+                  const effectiveBurn = Math.max(tier.long ?? 0, tier.short ?? 0)
+                  const meterMax = Math.max(tier.factor * 2, effectiveBurn, 1)
+                  const thresholdPct = (tier.factor / meterMax) * 100
+                  return (
+                    <tr key={tier.tier}>
+                      <Td>Tier {tier.tier}</Td>
+                      <Td align="right">
+                        <span className="font-mono">{tier.long === null ? 'not covered' : fmtBurn(tier.long)}</span>
+                      </Td>
+                      <Td align="right">
+                        <span className="font-mono">{tier.short === null ? 'not covered' : fmtBurn(tier.short)}</span>
+                      </Td>
+                      <Td align="right">
+                        <span className="font-mono">{fmtBurn(tier.factor)}</span>
+                      </Td>
+                      <Td className="min-w-28">
+                        <MeterBar
+                          value={effectiveBurn}
+                          max={meterMax}
+                          tone={tier.firing ? (tier.action === 'page' ? 'red' : 'amber') : 'green'}
+                          thresholdPct={thresholdPct}
+                          label={`Tier ${tier.tier} burn vs ${fmtBurn(tier.factor)} threshold`}
+                        />
+                      </Td>
+                      <Td>
+                        {tier.firing ? (
+                          <Badge tone={tier.action === 'page' ? 'red' : 'amber'}>
+                            Fires · {tier.action === 'page' ? 'page' : tier.action}
+                          </Badge>
+                        ) : (
+                          <Badge tone="green">Below threshold</Badge>
+                        )}
+                      </Td>
+                    </tr>
+                  )
+                })}
               </tbody>
             </table>
           </div>

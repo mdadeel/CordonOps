@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { loadScenario } from '../api/client'
 import { useAcceptance, useCalibration, useObsHealth } from '../api/queries'
-import { Badge, Button, EmptyState, Kpi, Panel, Td, Th } from '../components/ui'
+import { Badge, Button, EmptyState, Kpi, MeterBar, Panel, Td, Th } from '../components/ui'
 import { fmtBurn, fmtInt, fmtLocal, fmtPct } from '../lib/format'
 import { navigate } from '../lib/route'
 
@@ -40,10 +40,51 @@ export function Scorecard() {
       {calibration && (
         <Panel title="R14 Calibration Metrics" description="Attribution precision, abstention discipline, and evidence-path validity across loaded incidents.">
           <dl className="grid grid-cols-2 gap-3 md:grid-cols-4">
-            <Kpi label="Evaluated incidents" value={fmtInt(calibration.total_incidents)} />
-            <Kpi label="Attribution precision" value={fmtPct(calibration.attribution_precision, 1)} />
-            <Kpi label="Abstention rate" value={fmtPct(calibration.abstention_rate, 1)} />
-            <Kpi label="Evidence validity" value={fmtPct(calibration.evidence_path_validity, 1)} />
+            <Kpi label="Evaluated incidents" value={fmtInt(calibration.total_incidents)} tone="sky" />
+            <div className="space-y-1.5">
+              <Kpi
+                label="Attribution precision"
+                value={fmtPct(calibration.attribution_precision, 1)}
+                tone={calibration.attribution_precision >= 0.85 ? 'green' : calibration.attribution_precision >= 0.6 ? 'amber' : 'red'}
+              />
+              <MeterBar
+                value={calibration.attribution_precision * 100}
+                max={100}
+                tone={calibration.attribution_precision >= 0.85 ? 'green' : calibration.attribution_precision >= 0.6 ? 'amber' : 'red'}
+                thresholdPct={85}
+                label="Attribution precision"
+                heightClass="h-1.5"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Kpi
+                label="Abstention rate"
+                value={fmtPct(calibration.abstention_rate, 1)}
+                tone="sky"
+              />
+              <MeterBar
+                value={calibration.abstention_rate * 100}
+                max={100}
+                tone="sky"
+                label="Abstention rate"
+                heightClass="h-1.5"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Kpi
+                label="Evidence validity"
+                value={fmtPct(calibration.evidence_path_validity, 1)}
+                tone={calibration.evidence_path_validity >= 0.95 ? 'green' : calibration.evidence_path_validity >= 0.7 ? 'amber' : 'red'}
+              />
+              <MeterBar
+                value={calibration.evidence_path_validity * 100}
+                max={100}
+                tone={calibration.evidence_path_validity >= 0.95 ? 'green' : calibration.evidence_path_validity >= 0.7 ? 'amber' : 'red'}
+                thresholdPct={95}
+                label="Evidence validity"
+                heightClass="h-1.5"
+              />
+            </div>
           </dl>
         </Panel>
       )}

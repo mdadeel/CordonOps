@@ -5,6 +5,16 @@
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
 }
 
+:root {
+  --surface-canvas: oklch(0.962 0.005 248);
+  --surface-card: oklch(1 0 0);
+  --tone-critical: oklch(0.55 0.22 25);
+  --tone-warning: oklch(0.66 0.17 70);
+  --tone-healthy: oklch(0.55 0.16 155);
+  --tone-info: oklch(0.54 0.17 255);
+  --tone-security: oklch(0.52 0.2 312);
+}
+
 /* No animation or transitions anywhere in the operator console. */
 .console-app *,
 .console-app *::before,
@@ -20,7 +30,8 @@ body,
 }
 
 body {
-  @apply bg-slate-50 text-slate-900 antialiased;
+  background-color: var(--surface-canvas);
+  @apply text-slate-900 antialiased;
 }
 
 :focus-visible {

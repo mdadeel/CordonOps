@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useMemo, useState } from 'react'
 import { loadScenario, setReasoningAdapter } from '../api/client'
 import { useIncidents, useSample, useScenarios } from '../api/queries'
-import { Badge, EmptyState, Panel, SeverityBadge, StatusBadge, Td, Th } from '../components/ui'
+import { Badge, EmptyState, Kpi, MeterBar, Panel, SeverityBadge, StatusBadge, Td, Th } from '../components/ui'
 import { fmtBurn, fmtInt, fmtLocal, fmtPct, fmtUtc } from '../lib/format'
 import { modeLabel } from '../lib/labels'
 import { navigate } from '../lib/route'
@@ -143,6 +143,11 @@ export function IncidentList() {
   )
 
   const win = data?.[0]?.window ?? sample?.window
+  const openCount = (data ?? []).filter((i) => i.status !== 'RESOLVED').length
+  const pagedCount = (data ?? []).filter((i) => i.indicator.page).length
+  const resolvedCount = (data ?? []).filter((i) => i.status === 'RESOLVED').length
+  const peakBurn = (data ?? []).reduce((max, i) => Math.max(max, i.indicator.burn), 0)
+  const burnScale = Math.max(14.4, peakBurn)
 
   return (
     <div className="space-y-4">
@@ -160,8 +165,8 @@ export function IncidentList() {
             {(
               [
                 ['all', `All (${data.length})`],
-                ['action', `Open (${data.filter((i) => i.status !== 'RESOLVED').length})`],
-                ['resolved', `Resolved (${data.filter((i) => i.status === 'RESOLVED').length})`],
+                ['action', `Open (${openCount})`],
+                ['resolved', `Resolved (${resolvedCount})`],
               ] as const
             ).map(([key, label]) => (
               <button
@@ -178,6 +183,20 @@ export function IncidentList() {
           </div>
         )}
       </div>
+
+      {data && data.length > 0 && (
+        <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <Kpi label="Open queue" value={fmtInt(openCount)} tone={openCount > 0 ? 'amber' : 'green'} sub={`of ${data.length} loaded`} />
+          <Kpi label="Paging (Tier 1)" value={fmtInt(pagedCount)} tone={pagedCount > 0 ? 'red' : 'neutral'} sub="requires immediate action" />
+          <Kpi label="Resolved" value={fmtInt(resolvedCount)} tone={resolvedCount > 0 ? 'green' : 'neutral'} sub="verified & closed" />
+          <Kpi
+            label="Peak burn rate"
+            value={fmtBurn(peakBurn)}
+            tone={peakBurn >= 14.4 ? 'red' : peakBurn >= 2 ? 'amber' : 'green'}
+            sub="14.4x page threshold"
+          />
+        </dl>
+      )}
 
       <Panel
         title="Scenario Replay"
@@ -272,7 +291,7 @@ export function IncidentList() {
                   <SeverityBadge severity={incident.severity} />
                   {incident.indicator.page && <Badge tone="red">Paged</Badge>}
                   <StatusBadge status={incident.status} />
-                  {incident.injectionHits && incident.injectionHits.length > 0 && <Badge tone="red">Injection blocked</Badge>}
+                  {incident.injectionHits && incident.injectionHits.length > 0 && <Badge tone="violet">Injection blocked</Badge>}
                   {incident.guardrailBlock?.blocked && <Badge tone="amber">Guardrail</Badge>}
                   {incident.indicator.lowTrafficSuppressed && <Badge tone="sky">Low traffic guard</Badge>}
                 </div>
@@ -314,7 +333,7 @@ export function IncidentList() {
                       <div className="flex flex-wrap gap-1">
                         <StatusBadge status={incident.status} />
                         {incident.injectionHits && incident.injectionHits.length > 0 && (
-                          <Badge tone="red">Injection blocked</Badge>
+                          <Badge tone="violet">Injection blocked</Badge>
                         )}
                         {incident.guardrailBlock?.blocked && <Badge tone="amber">Guardrail</Badge>}
                       </div>
@@ -327,7 +346,17 @@ export function IncidentList() {
                       </div>
                     </Td>
                     <Td align="right">
-                      <span className="font-mono">{fmtBurn(incident.indicator.burn)}</span>
+                      <div className="ml-auto flex w-24 flex-col items-end gap-1">
+                        <span className="font-mono">{fmtBurn(incident.indicator.burn)}</span>
+                        <MeterBar
+                          value={incident.indicator.burn}
+                          max={burnScale}
+                          tone={incident.indicator.burn >= 14.4 ? 'red' : incident.indicator.burn >= 2 ? 'amber' : 'green'}
+                          thresholdPct={(14.4 / burnScale) * 100}
+                          label={`Burn rate ${fmtBurn(incident.indicator.burn)}`}
+                          heightClass="h-1.5"
+                        />
+                      </div>
                     </Td>
                     <Td align="right">
                       {fmtInt(incident.indicator.errors)}
