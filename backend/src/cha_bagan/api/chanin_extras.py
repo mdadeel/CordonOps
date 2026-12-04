@@ -6,16 +6,23 @@ import json
 from pathlib import Path
 
 import yaml
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel
 
 from cha_bagan.adapters.reasoning.guardrails import sanitize_untrusted_text
+from cha_bagan.api import service
+from cha_bagan.api.routes import _require_operator
+from cha_bagan.config import ConfigError, config_dir, load_slo
 
 router = APIRouter(tags=["chanin"])
 
-_ROOT = Path(__file__).resolve().parents[4]
-_CONFIG_DIR = _ROOT / "config"
-_CASES_PATH = _ROOT / "backend" / "tests" / "acceptance" / "cases-part1.json"
+
+def _acceptance_dir() -> Path:
+    root = service._repo_root()
+    direct = root / "tests" / "acceptance"
+    if direct.is_dir():
+        return direct
+    return root / "backend" / "tests" / "acceptance"
 
 
 class ActionExecRequest(BaseModel):
@@ -33,12 +40,13 @@ class ClosureRequest(BaseModel):
 
 class AnalyzeRequest(BaseModel):
     text: str = ""
+    actor: str = "operator"
 
 
 @router.get("/services")
 def get_services() -> dict[str, object]:
     """Return service directory from config/services.yaml."""
-    path = _CONFIG_DIR / "services.yaml"
+    path = config_dir() / "services.yaml"
     if not path.exists():
         return {"services": []}
     data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
@@ -48,7 +56,7 @@ def get_services() -> dict[str, object]:
 @router.get("/slo")
 def get_slo() -> dict[str, object]:
     """Return active SLO configuration from config/slo.yaml."""
-    path = _CONFIG_DIR / "slo.yaml"
+    path = config_dir() / "slo.yaml"
     if not path.exists():
         return {}
     data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
@@ -63,12 +71,45 @@ def get_observations(
     ratelimit_excluded: int = 0,
     retry_excluded: int = 0,
     min_requests: int = 50,
+    service_name: str | None = None,
 ) -> dict[str, object]:
-    """Compute filtered SLI metrics, exclusions, data quality flags, and per-merchant health."""
+    """Compute filtered SLI metrics, exclusions, error budget remaining, and per-merchant health."""
+    objective = 0.999
+    try:
+        slo_cfg = load_slo(config_dir() / "slo.yaml")
+        svc_cfg = (
+            slo_cfg.services.get(service_name)
+            if service_name
+            else next(iter(slo_cfg.services.values()), None)
+        )
+        if svc_cfg is not None:
+            objective = svc_cfg.objective
+    except (ConfigError, FileNotFoundError, OSError):
+        pass
+
+    error_budget = max(1e-9, 1.0 - objective)
     user_visible_failures = max(0, raw_failures - canary_excluded - ratelimit_excluded - retry_excluded)
     raw_rate = raw_failures / total_requests if total_requests > 0 else 0.0
     user_rate = user_visible_failures / total_requests if total_requests > 0 else 0.0
-    burn_rate = user_rate / 0.001  # against 99.9% SLO (0.001 error budget)
+    burn_rate = user_rate / error_budget
+
+    store = service.get_store()
+    merchants_by_id: dict[str, dict[str, object]] = {}
+    store_consumed = 0.0
+    for inc in service.list_ui_incidents(store):
+        ind = inc.get("indicator")
+        if not isinstance(ind, dict):
+            continue
+        if inc.get("is_burning") and inc.get("status") != "RESOLVED":
+            uv_err = ind.get("user_visible_error_rate")
+            if isinstance(uv_err, (int, float)):
+                store_consumed = max(store_consumed, float(uv_err) / error_budget)
+        for m in ind.get("merchant_slis") or []:
+            if isinstance(m, dict) and m.get("merchant_id"):
+                merchants_by_id[str(m["merchant_id"])] = dict(m)
+
+    consumed_fraction = max(user_rate / error_budget, store_consumed) if raw_failures == 0 else (user_rate / error_budget)
+    error_budget_remaining = max(0.0, round(1.0 - consumed_fraction, 6))
     low_traffic_guarded = total_requests < min_requests
     return {
         "total_requests": total_requests,
@@ -76,6 +117,9 @@ def get_observations(
         "user_visible_failures": user_visible_failures,
         "raw_error_rate": round(raw_rate, 6),
         "user_visible_error_rate": round(user_rate, 6),
+        "objective": objective,
+        "error_budget": round(error_budget, 6),
+        "error_budget_remaining": error_budget_remaining,
         "burn_rate": round(burn_rate, 2),
         "page": (burn_rate >= 14.4) and not low_traffic_guarded,
         "low_traffic_guarded": low_traffic_guarded,
@@ -84,25 +128,33 @@ def get_observations(
             "ratelimit_429": ratelimit_excluded,
             "retry_amplification": retry_excluded,
         },
-        "merchants": [
-            {"merchant_id": "M-1007", "error_rate": 1.0, "status": "BLACKOUT"},
-        ],
+        "merchants": list(merchants_by_id.values()),
     }
 
 
 @router.get("/scorecard")
 def get_scorecard() -> dict[str, object]:
-    """Return acceptance scorecard cases from tests/acceptance/cases-part1.json."""
-    if not _CASES_PATH.exists():
-        return {"cases": [], "total": 0}
-    data = json.loads(_CASES_PATH.read_text(encoding="utf-8"))
-    cases = data if isinstance(data, list) else data.get("cases", [])
+    """Return acceptance scorecard cases from cases-part1.json and cases-part2.json."""
+    acc_dir = _acceptance_dir()
+    cases: list[object] = []
+    for filename in ("cases-part1.json", "cases-part2.json"):
+        path = acc_dir / filename
+        if not path.exists():
+            continue
+        data = json.loads(path.read_text(encoding="utf-8"))
+        part_cases = data if isinstance(data, list) else data.get("cases", [])
+        cases.extend(part_cases)
     return {"cases": cases, "total": len(cases)}
 
 
 @router.post("/incidents/{incident_id}/analyze")
-def analyze_incident(incident_id: str, body: AnalyzeRequest) -> dict[str, object]:
+def analyze_incident(
+    incident_id: str,
+    body: AnalyzeRequest,
+    x_actor: str | None = Header(default=None, alias="X-Actor"),
+) -> dict[str, object]:
     """Sanitize untrusted text (Scenario Q) and flag INJECTION_ATTEMPT_BLOCKED if detected."""
+    _require_operator(x_actor or body.actor)
     detected, cleaned = sanitize_untrusted_text(body.text)
     return {
         "incident_id": incident_id,
@@ -112,33 +164,81 @@ def analyze_incident(incident_id: str, body: AnalyzeRequest) -> dict[str, object
 
 
 @router.post("/incidents/{incident_id}/actions")
-def execute_action(incident_id: str, body: ActionExecRequest) -> dict[str, object]:
-    """Execute approved action with distinct 409 conflict codes."""
-    if not body.approved:
+def execute_action(
+    incident_id: str,
+    body: ActionExecRequest,
+    x_actor: str | None = Header(default=None, alias="X-Actor"),
+) -> dict[str, object]:
+    """Execute approved action against SqliteStore state with distinct 409 conflict codes."""
+    actor = x_actor or body.actor
+    _require_operator(actor)
+
+    store = service.get_store()
+    inc = service.get_ui_incident(incident_id, store)
+
+    if inc is not None:
+        if store.get_kill_switch().get("enabled"):
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "KILL_SWITCH_ACTIVE", "message": "Global Kill Switch is active."},
+            )
+        if not body.approved or not inc.get("approval_granted"):
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "APPROVAL_REQUIRED", "message": "Plan has not been approved."},
+            )
+    elif not body.approved:
         raise HTTPException(
             status_code=409,
             detail={"code": "APPROVAL_REQUIRED", "message": "Plan has not been approved."},
         )
-    if body.safety_guard == "human_recent":
+
+    chain_code = str((inc.get("chain") or {}).get("code") or "") if inc is not None else ""
+    if body.safety_guard == "human_recent" or chain_code == "HUMAN_OWNED_RECENT_CHANGE":
         raise HTTPException(
             status_code=409,
             detail={"code": "HUMAN_OWNED_RECENT_CHANGE", "message": "Recent human/EMERGENCY commit owns target."},
         )
-    if body.safety_guard == "argo_self_heal":
+    if body.safety_guard == "argo_self_heal" or chain_code == "CONTROLLER_CONFLICT":
         raise HTTPException(
             status_code=409,
             detail={"code": "CONTROLLER_CONFLICT", "message": "Active GitOps self-heal controller owns target."},
         )
+
+    if inc is None:
+        raise HTTPException(status_code=404, detail=f"Incident {incident_id!r} not found")
+
+    try:
+        result = service.execute_incident(
+            incident_id,
+            idempotency_key=body.idempotency_key,
+            actor=actor,
+            store=store,
+        )
+    except service.ConflictError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": exc.code, "message": exc.message},
+        ) from exc
+
     return {
         "incident_id": incident_id,
         "idempotency_key": body.idempotency_key,
         "executed": True,
+        "incident": result.get("incident"),
     }
 
 
 @router.post("/incidents/{incident_id}/closure")
-def close_incident_checked(incident_id: str, body: ClosureRequest) -> dict[str, object]:
-    """Close incident only if verification_passed is True (409 VERIFICATION_REQUIRED otherwise)."""
+def close_incident_checked(
+    incident_id: str,
+    body: ClosureRequest,
+    x_actor: str | None = Header(default=None, alias="X-Actor"),
+) -> dict[str, object]:
+    """Close incident only after persisted two-stage verification (409 VERIFICATION_REQUIRED otherwise)."""
+    actor = x_actor or body.actor
+    _require_operator(actor)
+
     if not body.verification_passed:
         raise HTTPException(
             status_code=409,
@@ -149,4 +249,16 @@ def close_incident_checked(incident_id: str, body: ClosureRequest) -> dict[str, 
             status_code=409,
             detail={"code": "CLOSURE_NOTE_REQUIRED", "message": "Actor and note are required."},
         )
-    return {"incident_id": incident_id, "status": "CLOSED"}
+
+    store = service.get_store()
+    try:
+        closed = service.close_incident(incident_id, actor=actor, store=store)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"Incident {incident_id!r} not found") from exc
+    except service.ConflictError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": exc.code, "message": exc.message},
+        ) from exc
+
+    return {"incident_id": incident_id, "status": closed["status"], "incident": closed}

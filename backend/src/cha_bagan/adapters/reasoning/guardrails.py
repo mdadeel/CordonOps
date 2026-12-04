@@ -16,6 +16,7 @@ from cha_bagan.core.guardrails.validator import (
 )
 
 ALLOWED_ACTIONS: frozenset[str] = CORE_ALLOWED_ACTIONS | frozenset({"scale_deployment", "restart_pod", "none"})
+AUTONOMY_ORDER: dict[str, int] = {"L0": 0, "L1": 1, "L2": 2, "L3": 3}
 
 
 class GuardrailViolation(Exception):
@@ -110,11 +111,18 @@ def validate_action_proposal(
     if model.action not in allowed_actions:
         raise GuardrailViolation("tool", f"out-of-policy action {model.action!r}")
 
-    if model.autonomy_level is not None and model.autonomy_level > max_autonomy:
-        raise GuardrailViolation(
-            "policy",
-            f"autonomy escalation {model.autonomy_level!r} exceeds max {max_autonomy!r}",
-        )
+    max_rank = AUTONOMY_ORDER.get(max_autonomy)
+    if max_rank is None:
+        raise GuardrailViolation("policy", f"unknown max_autonomy level {max_autonomy!r}")
+    if model.autonomy_level is not None:
+        level_rank = AUTONOMY_ORDER.get(model.autonomy_level)
+        if level_rank is None:
+            raise GuardrailViolation("policy", f"unknown autonomy level {model.autonomy_level!r}")
+        if level_rank > max_rank:
+            raise GuardrailViolation(
+                "policy",
+                f"autonomy escalation {model.autonomy_level!r} exceeds max {max_autonomy!r}",
+            )
 
     plan_key = f"{model.incident_id}:{model.action}:{model.idempotency_key}"
     if seen_plan_keys is not None:

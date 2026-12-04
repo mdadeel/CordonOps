@@ -168,7 +168,9 @@ class _TursoConnection:
         results = resp.json().get("results", [])
         for r in results:
             if r.get("type") == "error":
-                raise RuntimeError(r.get("error", {}).get("message", "Turso query error"))
+                err = r.get("error")
+                msg = err.get("message", "Turso query error") if isinstance(err, dict) else str(err or "Turso query error")
+                raise RuntimeError(msg)
         return results
 
     def execute(self, sql: str, params: tuple[Any, ...] = ()) -> _TursoCursor:
@@ -176,6 +178,8 @@ class _TursoConnection:
         if params:
             stmt["args"] = [_encode_arg(p) for p in params]
         results = self._post([{"type": "execute", "stmt": stmt}])
+        if not results:
+            raise RuntimeError("Turso returned empty results")
         res = (results[0].get("response") or {}).get("result") or {}
         cols = [c.get("name", "") for c in res.get("cols") or []]
         rows = [
@@ -236,10 +240,17 @@ class SqliteStore:
     def _init_db(self) -> None:
         with closing(self._connect()) as conn, conn:
             conn.executescript(_SCHEMA)
-            if not self._use_turso:
-                cols = {r["name"] for r in conn.execute("PRAGMA table_info(incidents)").fetchall()}
-                if "version" not in cols:
+            cols = {
+                r["name"]
+                for r in conn.execute("PRAGMA table_info(incidents)").fetchall()
+                if "name" in tuple(r.keys())
+            }
+            if "version" not in cols:
+                try:
                     conn.execute("ALTER TABLE incidents ADD COLUMN version INTEGER NOT NULL DEFAULT 1")
+                except Exception as exc:
+                    if "duplicate column" not in str(exc).lower():
+                        raise
             conn.execute(
                 "INSERT OR IGNORE INTO kill_switch (id, enabled, reason, updated_by, updated_at) "
                 "VALUES (1, 0, '', 'system', ?)",
@@ -419,6 +430,7 @@ class SqliteStore:
                 row = conn.execute(
                     "UPDATE jobs SET status = 'running', updated_at = ? "
                     "WHERE id = (SELECT id FROM jobs WHERE status = 'pending' ORDER BY created_at ASC LIMIT 1) "
+                    "AND status = 'pending' "
                     "RETURNING id, kind, payload_json",
                     (_now_iso(),),
                 ).fetchone()
@@ -438,11 +450,13 @@ class SqliteStore:
             if row is None:
                 conn.commit()
                 return None
-            conn.execute(
-                "UPDATE jobs SET status = 'running', updated_at = ? WHERE id = ?",
+            cur = conn.execute(
+                "UPDATE jobs SET status = 'running', updated_at = ? WHERE id = ? AND status = 'pending'",
                 (_now_iso(), row["id"]),
             )
             conn.commit()
+            if cur.rowcount == 0:
+                return None
             return {
                 "id": row["id"],
                 "kind": row["kind"],

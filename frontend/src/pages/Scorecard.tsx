@@ -35,8 +35,10 @@ export function Scorecard() {
     mutationFn: (sid: string) => loadScenario(sid),
     onSuccess: (inc) => {
       setInspectError(null)
+      void qc.invalidateQueries({ queryKey: ['incident', inc.id] })
       void qc.invalidateQueries({ queryKey: ['incidents'] })
       void qc.invalidateQueries({ queryKey: ['approvals'] })
+      void qc.invalidateQueries({ queryKey: ['sample'] })
       void qc.invalidateQueries({ queryKey: ['audit-logs'] })
       void qc.invalidateQueries({ queryKey: ['notifications'] })
       void qc.invalidateQueries({ queryKey: ['calibration'] })
@@ -54,7 +56,8 @@ export function Scorecard() {
         title="Acceptance & Telemetry Scorecard"
         subtitle={
           <>
-            Dynamic parity check against <span className="font-mono">cases-part1.json</span> plus R13 self-telemetry &amp; R14 calibration.
+            Dynamic parity check against <span className="font-mono">cases-part1.json</span> &amp;{' '}
+            <span className="font-mono">cases-part2.json</span> plus R13 self-telemetry &amp; R14 calibration.
           </>
         }
         actions={
@@ -167,11 +170,56 @@ export function Scorecard() {
                 </div>
               ))}
             </div>
+
+            {obs.recent_spans && obs.recent_spans.length > 0 ? (
+              <div className="space-y-2">
+                <h3 className="text-xs font-semibold text-[#172033]">Recent pipeline spans</h3>
+                <DataTable
+                  caption="Recent pipeline telemetry spans"
+                  minWidthClass="min-w-[36rem]"
+                  className="rounded border border-[#E2E8F0]"
+                >
+                  <thead>
+                    <tr>
+                      <Th>Span</Th>
+                      <Th>Kind</Th>
+                      <Th>Status</Th>
+                      <Th align="right">Duration</Th>
+                      <Th>Time</Th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E2E8F0]/60 text-xs">
+                    {obs.recent_spans.map((span, idx) => (
+                      <tr key={`${span.name}-${span.timestamp}-${idx}`}>
+                        <Td className="font-mono text-[#172033]">{span.name}</Td>
+                        <Td className="font-mono text-[#64748B]">{span.kind}</Td>
+                        <Td>
+                          <Badge tone={span.status === 'ok' ? 'green' : 'amber'}>{span.status}</Badge>
+                        </Td>
+                        <Td align="right" className="font-mono text-[#172033]">
+                          {fmtInt(Math.round(span.duration_ms))} ms
+                        </Td>
+                        <Td className="whitespace-nowrap text-[#64748B]">{fmtLocal(span.timestamp)}</Td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </DataTable>
+              </div>
+            ) : (
+              <p className="text-xs text-[#64748B]">No recent pipeline spans recorded.</p>
+            )}
           </div>
         )}
       </Panel>
 
-      <Panel title="Scenarios A–H Parity" description="All rates and exclusions computed dynamically from fixtures + slo.yaml.">
+      <Panel
+        title={
+          data?.cases && data.cases.length > 0
+            ? `Scenarios ${data.cases[0].id}–${data.cases[data.cases.length - 1].id} Parity`
+            : 'Acceptance Scenarios Parity'
+        }
+        description="All rates and exclusions computed dynamically from fixtures + slo.yaml."
+      >
         {inspectError && (
           <div role="alert" className="mb-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-900">
             Failed to load scenario: {inspectError}
@@ -186,7 +234,11 @@ export function Scorecard() {
           />
         )}
         {data && (
-          <DataTable minWidthClass="min-w-[44rem]" className="-m-4">
+          <DataTable
+            caption="Acceptance scenario parity results"
+            minWidthClass="min-w-[44rem]"
+            className="-m-4"
+          >
             <thead>
               <tr>
                 <Th>Scenario</Th>

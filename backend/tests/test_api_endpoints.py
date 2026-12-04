@@ -22,7 +22,7 @@ def test_full_incident_lifecycle_and_409_conflicts(tmp_path, monkeypatch) -> Non
     # 2. Investigate
     r_inv = client.post(f"/incidents/{inc_id}/investigate")
     assert r_inv.status_code == 200
-    assert r_inv.json()["status"] == "INVESTIGATING"
+    assert r_inv.json()["status"] == "ATTRIBUTING"
 
     # 3. Kill switch blocks approval with 409
     client.post("/kill-switch", json={"enabled": True, "reason": "freeze", "updated_by": "prattoy"})
@@ -40,7 +40,7 @@ def test_full_incident_lifecycle_and_409_conflicts(tmp_path, monkeypatch) -> Non
     # 5. Valid approval executes remediation + verification
     r_ok = client.post(f"/incidents/{inc_id}/approve", json={"actor": "prattoy"})
     assert r_ok.status_code == 200
-    assert r_ok.json()["status"] == "RESOLVED"
+    assert r_ok.json()["status"] == "VERIFYING"
 
     # 6. Close incident (empty note -> 409, valid -> 200, repeat -> 409)
     r_bad_close = client.post(f"/incidents/{inc_id}/close", json={"actor": "prattoy", "note": "  "})
@@ -48,7 +48,7 @@ def test_full_incident_lifecycle_and_409_conflicts(tmp_path, monkeypatch) -> Non
 
     r_close = client.post(f"/incidents/{inc_id}/close", json={"actor": "prattoy", "note": "Verified stable"})
     assert r_close.status_code == 200
-    assert r_close.json()["status"] == "CLOSED"
+    assert r_close.json()["status"] == "RESOLVED"
 
     r_dup_close = client.post(f"/incidents/{inc_id}/close", json={"actor": "prattoy", "note": "Again"})
     assert r_dup_close.status_code == 409

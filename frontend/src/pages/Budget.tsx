@@ -23,11 +23,28 @@ const DEFAULT_EXCLUSIONS = ['canary-route', 'mesh-local-rate-limit', 'retried-at
 
 export function Budget() {
   const { data: sample, isPending, isError, error, refetch } = useSample()
-  const { data: incidents } = useIncidents()
-  const { data: sloCfg } = useSloConfig()
-  const { data: svcDirectory } = useServices()
+  const {
+    data: incidents,
+    isError: incidentsError,
+    error: incidentsErrObj,
+    refetch: refetchIncidents,
+  } = useIncidents()
+  const {
+    data: sloCfg,
+    isError: sloError,
+    error: sloErrObj,
+    refetch: refetchSlo,
+  } = useSloConfig()
+  const {
+    data: svcDirectory,
+    isError: servicesError,
+    error: servicesErrObj,
+    refetch: refetchServices,
+  } = useServices()
+  const [selectedServiceId, setSelectedServiceId] = useState<string>('')
   const [exportedYaml, setExportedYaml] = useState<string | null>(null)
   const [exportFormat, setExportFormat] = useState<'openslo' | 'prometheus' | null>(null)
+  const [exportPending, setExportPending] = useState(false)
   const [exportError, setExportError] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
 
@@ -42,7 +59,11 @@ export function Budget() {
     )
   }
 
-  const primarySvc = sloCfg?.services ? Object.values(sloCfg.services)[0] : undefined
+  const sloServiceEntries = sloCfg?.services ? Object.entries(sloCfg.services) : []
+  const activeServiceEntry =
+    sloServiceEntries.find(([id]) => id === selectedServiceId) ?? sloServiceEntries[0]
+  const activeServiceId = activeServiceEntry?.[0]
+  const primarySvc = activeServiceEntry?.[1]
   const objective = primarySvc?.objective ?? sample.objective
   const windowDays = primarySvc?.window_days ?? 30
   const totalRequests = DEFAULT_RPS * windowDays * 86400
@@ -58,6 +79,7 @@ export function Budget() {
     : DEFAULT_EXCLUSIONS
 
   const handleExport = async (fmt: 'openslo' | 'prometheus') => {
+    setExportPending(true)
     setExportError(null)
     setCopied(false)
     try {
@@ -66,6 +88,8 @@ export function Budget() {
       setExportedYaml(res.yaml)
     } catch (err) {
       setExportError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setExportPending(false)
     }
   }
 
@@ -87,21 +111,51 @@ export function Budget() {
         title="Error budget"
         subtitle={
           <>
+            {activeServiceId ? (
+              <>
+                <span className="font-mono font-medium text-[#172033]">{activeServiceId}</span> ·{' '}
+              </>
+            ) : null}
             Objective {fmtPct(objective, 1)} over {windowDays} days · method{' '}
             <span className="font-mono">{primarySvc?.budgeting_method ?? 'occurrences'}</span>
           </>
         }
         actions={
           <>
-            <Button variant="secondary" onClick={() => void handleExport('openslo')}>
-              Export OpenSLO
+            {sloServiceEntries.length > 1 && (
+              <label className="flex items-center gap-1.5 text-xs text-[#64748B]">
+                <span>Service</span>
+                <select
+                  aria-label="SLO service"
+                  value={activeServiceId ?? ''}
+                  onChange={(e) => setSelectedServiceId(e.target.value)}
+                  className="rounded border border-[#E2E8F0] bg-white px-2 py-1 text-xs font-medium text-[#172033]"
+                >
+                  {sloServiceEntries.map(([id]) => (
+                    <option key={id} value={id}>
+                      {id}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <Button variant="secondary" disabled={exportPending} onClick={() => void handleExport('openslo')}>
+              {exportPending ? 'Exporting…' : 'Export OpenSLO'}
             </Button>
-            <Button variant="secondary" onClick={() => void handleExport('prometheus')}>
-              Export PrometheusRule
+            <Button variant="secondary" disabled={exportPending} onClick={() => void handleExport('prometheus')}>
+              {exportPending ? 'Exporting…' : 'Export PrometheusRule'}
             </Button>
           </>
         }
       />
+
+      {sloError && (
+        <ErrorState
+          title="SLO configuration could not be loaded"
+          message={sloErrObj instanceof Error ? sloErrObj.message : undefined}
+          onRetry={() => void refetchSlo()}
+        />
+      )}
 
       {exportError && (
         <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-900">
@@ -255,7 +309,13 @@ export function Budget() {
       )}
 
       <Panel id="exclusions" title="Exclusions applied" description="Requests removed from the user-visible rate, by rule.">
-        {!incidents || incidents.length === 0 ? (
+        {incidentsError ? (
+          <ErrorState
+            title="Incidents could not be loaded"
+            message={incidentsErrObj instanceof Error ? incidentsErrObj.message : undefined}
+            onRetry={() => void refetchIncidents()}
+          />
+        ) : !incidents || incidents.length === 0 ? (
           <EmptyState
             action={
               <Button onClick={() => navigate('/incidents')}>Load a scenario</Button>
@@ -306,9 +366,58 @@ export function Budget() {
         )}
       </Panel>
 
+      {sloServiceEntries.length > 0 && (
+        <Panel id="service-slos" title="Configured service SLOs" description="Objectives and error-budget windows from config/slo.yaml.">
+          <DataTable
+            caption="Configured service SLOs from slo.yaml"
+            minWidthClass="min-w-[36rem]"
+            className="-m-4"
+          >
+            <thead>
+              <tr>
+                <Th>Service</Th>
+                <Th align="right">Objective</Th>
+                <Th align="right">Window</Th>
+                <Th>Budgeting method</Th>
+                <Th align="right">Min requests</Th>
+                <Th>Edge path</Th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#E2E8F0]/60">
+              {sloServiceEntries.map(([id, cfg]) => (
+                <tr key={id}>
+                  <Td className="font-mono">{id}</Td>
+                  <Td align="right" className="font-mono">{fmtPct(cfg.objective, 1)}</Td>
+                  <Td align="right" className="font-mono">{cfg.window_days}d</Td>
+                  <Td className="font-mono text-xs text-[#64748B]">{cfg.budgeting_method}</Td>
+                  <Td align="right" className="font-mono">{cfg.min_requests !== undefined ? fmtInt(cfg.min_requests) : '—'}</Td>
+                  <Td>
+                    <Badge tone={cfg.edge_path ? 'blue' : 'neutral'}>
+                      {cfg.edge_path ? 'Edge path' : 'Off-edge'}
+                    </Badge>
+                  </Td>
+                </tr>
+              ))}
+            </tbody>
+          </DataTable>
+        </Panel>
+      )}
+
+      {servicesError && (
+        <ErrorState
+          title="Service directory could not be loaded"
+          message={servicesErrObj instanceof Error ? servicesErrObj.message : undefined}
+          onRetry={() => void refetchServices()}
+        />
+      )}
+
       {services.length > 0 && (
         <Panel id="services" title="Service directory" description="Edge-path membership and downstream dependencies from config/services.yaml.">
-          <DataTable minWidthClass="min-w-[36rem]" className="-m-4">
+          <DataTable
+            caption="Service directory with owners, edge-path status, and dependencies"
+            minWidthClass="min-w-[36rem]"
+            className="-m-4"
+          >
             <thead>
               <tr>
                 <Th>Service</Th>
