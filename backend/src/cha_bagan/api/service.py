@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import uuid
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -25,12 +25,11 @@ from cha_bagan.adapters.telemetry.fixture import (
 from cha_bagan.config import config_dir, load_agent, load_slo
 from cha_bagan.core.agent.loop import AutonomyLevel, BoundedAgentLoop
 from cha_bagan.core.domain import ConfigRevision, HistoryEvent
-from cha_bagan.core.learn.calibration import compute_calibration, generate_post_incident_review
-from cha_bagan.obs.telemetry import SELF_TELEMETRY
 from cha_bagan.core.guardrails.validator import (
     detect_prompt_injection,
     validate_reasoning_output,
 )
+from cha_bagan.core.learn.calibration import compute_calibration, generate_post_incident_review
 from cha_bagan.core.safety.chain import (
     ActionContext,
     BlastRadius,
@@ -38,6 +37,7 @@ from cha_bagan.core.safety.chain import (
     assign_severity,
     run_chain,
 )
+from cha_bagan.core.slo.burn import BurnLadder
 from cha_bagan.core.slo.exclusions import (
     build_rules,
     compute_indicator,
@@ -45,6 +45,7 @@ from cha_bagan.core.slo.exclusions import (
     compute_merchant_slis,
     detect_data_gaps,
     is_low_traffic_suppressed,
+    split_request_population,
 )
 from cha_bagan.core.stages.attribute import (
     AttributionGroup,
@@ -53,6 +54,7 @@ from cha_bagan.core.stages.attribute import (
     rank_candidates,
 )
 from cha_bagan.core.stages.correlate import correlate
+from cha_bagan.obs.telemetry import SELF_TELEMETRY
 
 
 class ConflictError(Exception):
@@ -133,20 +135,54 @@ def _find_fixture_file(scenario_id: str) -> Path:
     raise FileNotFoundError(f"No fixture found for scenario {sid!r}")
 
 
+def _scenario_metadata_index(root: Path) -> dict[str, dict[str, str]]:
+    import json
+
+    meta: dict[str, dict[str, str]] = {}
+    for index_path, group in (
+        (root / "fixtures" / "index.json", "part1"),
+        (root / "fixtures" / "advanced" / "index.json", "part2"),
+    ):
+        if not index_path.exists():
+            continue
+        try:
+            raw = json.loads(index_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        for entry in raw.get("scenarios", []):
+            sid = str(entry.get("id", "")).upper()
+            if sid:
+                meta[sid] = {"title": str(entry.get("title", f"Scenario {sid}")), "group": group}
+    return meta
+
+
 def _available_scenarios() -> list[dict[str, str]]:
     root = _repo_root()
+    meta = _scenario_metadata_index(root)
     found: dict[str, dict[str, str]] = {}
     for folder in (root / "fixtures" / "corrected", root / "fixtures"):
         if not folder.exists():
             continue
         for p in sorted(folder.glob("scenario-*.compact.json")):
             sid = p.name.removeprefix("scenario-").removesuffix(".compact.json")
-            found[sid] = {"id": sid, "path": str(p.relative_to(root))}
+            info = meta.get(sid, {})
+            found[sid] = {
+                "id": sid,
+                "path": str(p.relative_to(root)),
+                "title": info.get("title", f"Scenario {sid}"),
+                "group": info.get("group", "part1"),
+            }
     adv = root / "fixtures" / "advanced"
     if adv.exists():
         for p in sorted(adv.glob("scenario-*.json")):
             sid = p.name.removeprefix("scenario-").removesuffix(".json")
-            found[sid] = {"id": sid, "path": str(p.relative_to(root))}
+            info = meta.get(sid, {})
+            found[sid] = {
+                "id": sid,
+                "path": str(p.relative_to(root)),
+                "title": info.get("title", f"Scenario {sid}"),
+                "group": info.get("group", "part2"),
+            }
     return sorted(found.values(), key=lambda x: x["id"])
 
 
@@ -223,13 +259,33 @@ def load_and_evaluate_scenario(
         objective=objective,
         window=scenario.window,
     )
+    kept_observations = split_request_population(scenario.observations, rules).kept
+    ladder_res = None
+    if kept_observations:
+        ladder_res = BurnLadder(slo_cfg.burn_rate_ladder).evaluate(
+            kept_observations,
+            objective=objective,
+            window_end=scenario.window.end,
+        )
+        governing_eval = (
+            next((t for t in ladder_res.tiers if t.tier == ladder_res.governing_tier), None)
+            if ladder_res.governing_tier is not None
+            else (ladder_res.tiers[0] if ladder_res.tiers else None)
+        )
+        indicator = replace(
+            indicator,
+            tier=ladder_res.governing_tier,
+            page=ladder_res.page,
+            long_window_burn=governing_eval.long_burn if governing_eval else None,
+            short_window_burn=governing_eval.short_burn if governing_eval else None,
+        )
     raw_counters = scenario.raw.get("counters", [])
     low_traffic_suppressed = is_low_traffic_suppressed(scenario.observations, min_requests=min_requests)
     data_quality_flags = detect_data_gaps(raw_counters)
     merchant_slis = compute_merchant_slis(scenario.metrics, raw_counters=raw_counters)
     latency_p99_ms = compute_latency_p99(scenario.metrics, scenario.observations)
     budgeting_method = primary_svc.budgeting_method if primary_svc else "occurrences"
-    severity, _severity_reason = assign_severity(
+    severity, severity_reason = assign_severity(
         indicator, BlastRadius(scope="service", name=primary_svc_name)
     )
     is_burning = (not low_traffic_suppressed) and (
@@ -250,7 +306,7 @@ def load_and_evaluate_scenario(
         AttributionGroup(
             callee=callee,
             mode=classify_failure_mode(group, scenario.metrics, scenario.spans, logs=scenario.logs),
-            incident_at=scenario.window.start,
+            incident_at=scenario.window.end,
         )
         for callee, group in bundle.failing_groups.items()
     ]
@@ -372,8 +428,15 @@ def load_and_evaluate_scenario(
     incident_doc: dict[str, Any] = {
         "id": incident_id,
         "scenario_id": scenario.letter,
+        "title": str(scenario.raw.get("title") or f"Scenario {scenario.letter}"),
         "status": status,
         "severity": severity,
+        "sevReason": severity_reason,
+        "detectedAt": scenario.window.start.isoformat(),
+        "window": {
+            "start": scenario.window.start.isoformat(),
+            "end": scenario.window.end.isoformat(),
+        },
         "is_burning": is_burning,
         "autonomy_level": agent_run.autonomy_level,
         "trajectory": agent_run.trajectory,
@@ -397,17 +460,32 @@ def load_and_evaluate_scenario(
             "low_traffic_suppressed": low_traffic_suppressed,
             "latency_p99_ms": latency_p99_ms,
             "budgeting_method": budgeting_method,
-            "ladder": [
-                {
-                    "tier": t.tier,
-                    "long": round(indicator.burn_rate, 2) if indicator.burn_rate >= t.factor else None,
-                    "short": round(indicator.burn_rate, 2),
-                    "factor": t.factor,
-                    "firing": indicator.burn_rate >= t.factor,
-                    "action": t.action,
-                }
-                for t in slo_cfg.burn_rate_ladder
-            ],
+            "naive": round(ladder_res.naive_single_window_rate, 2) if ladder_res else round(indicator.burn_rate, 2),
+            "ladder": (
+                [
+                    {
+                        "tier": t.tier,
+                        "long": round(t.long_burn, 2) if t.long_burn is not None else None,
+                        "short": round(t.short_burn, 2) if t.short_burn is not None else None,
+                        "factor": t.factor,
+                        "firing": t.firing,
+                        "action": t.action,
+                    }
+                    for t in ladder_res.tiers
+                ]
+                if ladder_res
+                else [
+                    {
+                        "tier": t.tier,
+                        "long": None,
+                        "short": round(indicator.burn_rate, 2),
+                        "factor": t.factor,
+                        "firing": False,
+                        "action": t.action,
+                    }
+                    for t in slo_cfg.burn_rate_ladder
+                ]
+            ),
         },
         "attribution": {
             "status": attribution.status,
@@ -445,8 +523,19 @@ def load_and_evaluate_scenario(
         "injection_flags": list(injection_hits),
         "guardrail_block": guardrail_block,
         "last_conflict": None,
+        "chain": None,
+        "audit": None,
         "remediation_result": None,
     }
+    if is_burning and attribution.status == "attributed":
+        chain_preview, _ = _evaluate_safety_chain(
+            incident_doc,
+            slo_cfg,
+            agent_cfg,
+            idempotency_key=f"preview-{incident_id}",
+            approval_granted=False,
+        )
+        incident_doc["chain"] = chain_preview
 
     store.save_incident(incident_id, scenario.letter, primary_svc_name, status, incident_doc)
     SELF_TELEMETRY.record_span(f"evaluate_scenario_{scenario.letter}", "stage", status="OK")
@@ -487,50 +576,19 @@ def load_and_evaluate_scenario(
     return incident_doc
 
 
-def approve_incident(incident_id: str, actor: str = "operator", store: SqliteStore | None = None) -> dict[str, Any]:
-    store = store or get_store()
-    inc = get_ui_incident(incident_id, store)
-    if inc is None:
-        raise KeyError(incident_id)
-    inc["approval_granted"] = True
-    svc = inc["indicator"].get("service", "payments-api")
-    store.save_incident(incident_id, inc["scenario_id"], svc, inc["status"], inc)
-    _append_audit(store, incident_id, "approval_requested", actor, {"approved": True})
-    return inc
-
-
-def execute_incident(
-    incident_id: str,
+def _evaluate_safety_chain(
+    inc: dict[str, Any],
+    slo_cfg: Any,
+    agent_cfg: Any,
+    *,
     idempotency_key: str,
-    actor: str = "operator",
-    store: SqliteStore | None = None,
-) -> dict[str, Any]:
-    store = store or get_store()
-    inc = get_ui_incident(incident_id, store)
-    if inc is None:
-        raise KeyError(incident_id)
-
-    if store.get_kill_switch().get("enabled"):
-        _append_audit(store, incident_id, "action_refused", "kill-switch", {"code": "KILL_SWITCH_ACTIVE"})
-        raise ConflictError("KILL_SWITCH_ACTIVE", "Global Kill Switch is active; all remediations are halted.")
-
-    cached = store.get_idempotent(idempotency_key)
-    if cached is not None:
-        return {**cached, "replayed": True}
-
-    slo_cfg = load_slo(config_dir() / "slo.yaml")
-    agent_cfg = load_agent(config_dir() / "agent.yaml")
-    attr = inc["attribution"]
-    if attr["status"] != "attributed":
-        raise ConflictError(
-            "INSUFFICIENT_EVIDENCE",
-            "Cannot execute remediation when root cause is declined / unattributed.",
-        )
-
+    approval_granted: bool,
+) -> tuple[dict[str, Any], Any]:
+    attr = inc.get("attribution") or {}
     path_prefix = ""
-    revisions = []
+    revisions: list[ConfigRevision] = []
     for c in inc.get("changes", []):
-        if c["id"] == attr["change_id"]:
+        if c["id"] == attr.get("change_id"):
             path_prefix = c["path"]
         revisions.append(
             ConfigRevision(
@@ -561,6 +619,7 @@ def execute_incident(
     )
     target_obj = attr.get("object_ref") or "DestinationRule/ledger-service"
     target_svc = target_obj.split("/", 1)[-1] if "/" in target_obj else target_obj
+    raw_level = str(inc.get("autonomy_level") or agent_cfg.autonomy.default)
     ctx = ActionContext(
         action="open_revert_pr",
         action_class="roll_back",
@@ -573,13 +632,94 @@ def execute_incident(
         emergency_pattern=slo_cfg.safety.emergency_pattern,
         human_hold_minutes=slo_cfg.safety.human_change_hold_minutes,
         controllers=controllers,
-        autonomy_level=int(str(agent_cfg.autonomy.default).lstrip("L") or "1"),
+        autonomy_level=int(raw_level.lstrip("L") or "1"),
         required_level=1,
         approval_required=True,
+        approval_granted=approval_granted,
+    )
+    chain_result = run_chain(ctx)
+    serialized = {
+        "outcome": chain_result.outcome,
+        "guard": chain_result.guard_name,
+        "code": chain_result.reason_code,
+        "text": chain_result.reason_text,
+        "evidence": {str(k): str(v) for k, v in chain_result.evidence.items()},
+        "decisions": [
+            {
+                "name": name,
+                "allowed": d.allowed,
+                "code": d.reason_code,
+                "text": d.reason_text,
+            }
+            for name, d in chain_result.decisions
+        ],
+    }
+    return serialized, chain_result
+
+
+def approve_incident(incident_id: str, actor: str = "operator", store: SqliteStore | None = None) -> dict[str, Any]:
+    store = store or get_store()
+    inc = get_ui_incident(incident_id, store)
+    if inc is None:
+        raise KeyError(incident_id)
+    inc["approval_granted"] = True
+    if inc.get("is_burning") and (inc.get("attribution") or {}).get("status") == "attributed":
+        slo_cfg = load_slo(config_dir() / "slo.yaml")
+        agent_cfg = load_agent(config_dir() / "agent.yaml")
+        chain_doc, chain_res = _evaluate_safety_chain(
+            inc,
+            slo_cfg,
+            agent_cfg,
+            idempotency_key=f"preview-{incident_id}",
+            approval_granted=True,
+        )
+        inc["chain"] = chain_doc
+        inc["audit"] = chain_res.audit_summary()
+    svc = inc["indicator"].get("service", "payments-api")
+    store.save_incident(incident_id, inc["scenario_id"], svc, inc["status"], inc)
+    _append_audit(store, incident_id, "approval_requested", actor, {"approved": True})
+    return inc
+
+
+def execute_incident(
+    incident_id: str,
+    idempotency_key: str,
+    actor: str = "operator",
+    store: SqliteStore | None = None,
+) -> dict[str, Any]:
+    store = store or get_store()
+    inc = get_ui_incident(incident_id, store)
+    if inc is None:
+        raise KeyError(incident_id)
+
+    if store.get_kill_switch().get("enabled"):
+        _append_audit(store, incident_id, "action_refused", "kill-switch", {"code": "KILL_SWITCH_ACTIVE"})
+        raise ConflictError("KILL_SWITCH_ACTIVE", "Global Kill Switch is active; all remediations are halted.")
+
+    cached = store.get_idempotent(idempotency_key)
+    if cached is not None:
+        return {**cached, "incident": inc, "replayed": True}
+
+    slo_cfg = load_slo(config_dir() / "slo.yaml")
+    agent_cfg = load_agent(config_dir() / "agent.yaml")
+    attr = inc["attribution"]
+    if attr["status"] != "attributed":
+        raise ConflictError(
+            "INSUFFICIENT_EVIDENCE",
+            "Cannot execute remediation when root cause is declined / unattributed.",
+        )
+
+    target_obj = attr.get("object_ref") or "DestinationRule/ledger-service"
+    svc = inc["indicator"].get("service", "payments-api")
+    chain_doc, chain_result = _evaluate_safety_chain(
+        inc,
+        slo_cfg,
+        agent_cfg,
+        idempotency_key=idempotency_key,
         approval_granted=bool(inc.get("approval_granted", False)),
     )
-    svc = inc["indicator"].get("service", "payments-api")
-    chain_result = run_chain(ctx)
+    inc["chain"] = chain_doc
+    inc["audit"] = chain_result.audit_summary()
     if chain_result.outcome == "refused":
         code = chain_result.reason_code or "SAFETY_GATE_BLOCKED"
         msg = chain_result.reason_text or "Blocked by safety chain"
@@ -722,6 +862,17 @@ def set_incident_autonomy(
     if inc is None:
         raise KeyError(incident_id)
     inc["autonomy_level"] = level
+    if inc.get("is_burning") and (inc.get("attribution") or {}).get("status") == "attributed":
+        slo_cfg = load_slo(config_dir() / "slo.yaml")
+        agent_cfg = load_agent(config_dir() / "agent.yaml")
+        chain_doc, _ = _evaluate_safety_chain(
+            inc,
+            slo_cfg,
+            agent_cfg,
+            idempotency_key=f"preview-{incident_id}",
+            approval_granted=bool(inc.get("approval_granted", False)),
+        )
+        inc["chain"] = chain_doc
     svc = inc["indicator"].get("service", "payments-api")
     store.save_incident(incident_id, inc["scenario_id"], svc, inc["status"], inc)
     _append_audit(store, incident_id, "autonomy_changed", actor, {"autonomy_level": level})

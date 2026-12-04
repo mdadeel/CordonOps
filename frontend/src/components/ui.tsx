@@ -96,24 +96,36 @@ export function EmptyState({ children }: { children: ReactNode }) {
   return <p className="py-6 text-center text-sm text-slate-500">{children}</p>
 }
 
+const BTN_VARIANT = {
+  primary: 'bg-slate-900 text-white hover:bg-slate-700 disabled:bg-slate-300 disabled:text-slate-600',
+  secondary:
+    'border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 disabled:bg-slate-100 disabled:text-slate-400',
+  danger: 'bg-red-600 text-white hover:bg-red-700 disabled:bg-red-300',
+}
+
 export function Button({
   children,
   disabled,
   title,
   onClick,
+  variant = 'primary',
+  size = 'md',
 }: {
   children: ReactNode
   disabled?: boolean
   title?: string
   onClick?: () => void
+  variant?: 'primary' | 'secondary' | 'danger'
+  size?: 'sm' | 'md'
 }) {
+  const pad = size === 'sm' ? 'px-2.5 py-1 text-xs' : 'px-3 py-1.5 text-sm'
   return (
     <button
       type="button"
       disabled={disabled}
       title={title}
       onClick={onClick}
-      className="inline-flex items-center justify-center rounded-md bg-slate-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-slate-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600"
+      className={`inline-flex items-center justify-center rounded-md font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 disabled:cursor-not-allowed ${pad} ${BTN_VARIANT[variant]}`}
     >
       {children}
     </button>

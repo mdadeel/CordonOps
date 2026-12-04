@@ -159,3 +159,24 @@ def test_viewer_role_blocked_with_403_and_acceptance_scorecard(client: TestClien
     body = r_acc.json()
     assert body["total"] >= 5
     assert body["passed"] == body["total"]
+
+
+def test_burn_ladder_sev1_advanced_attribution_and_audit_note(client: TestClient) -> None:
+    inc_a = client.post("/api/scenarios/A/load").json()["incident"]
+    assert inc_a["severity"] == "SEV-1"
+    assert inc_a["indicator"]["page"] is True
+    assert inc_a["indicator"]["tier"] == 1
+    assert len(inc_a["chain"]["decisions"]) == 9
+
+    inc_i = client.post("/api/scenarios/I/load").json()["incident"]
+    assert inc_i["severity"] == "SEV-1"
+    assert inc_i["indicator"]["burn_rate"] >= 50.0
+    assert inc_i["attribution"]["status"] == "attributed"
+    assert inc_i["attribution"]["object_ref"] == "DestinationRule/ledger-service"
+
+    inc_q = client.post("/api/scenarios/Q/load").json()["incident"]
+    assert inc_q["injection_flags"]
+    assert inc_q["attribution"]["status"] == "attributed"
+
+    events = client.get("/api/audit-logs?limit=10").json()["events"]
+    assert events and "note" in events[0]

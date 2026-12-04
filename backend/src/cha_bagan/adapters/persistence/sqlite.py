@@ -8,7 +8,7 @@ import sqlite3
 import uuid
 from collections.abc import Mapping
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -86,7 +86,7 @@ CREATE TABLE IF NOT EXISTS platform_state (
 
 
 def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 class _TursoRow(dict):
@@ -143,6 +143,12 @@ class _TursoConnection:
         return None
 
     def close(self) -> None:
+        return None
+
+    def commit(self) -> None:
+        return None
+
+    def rollback(self) -> None:
         return None
 
     def _post(self, requests: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -373,7 +379,8 @@ class SqliteStore:
     def claim(self) -> dict[str, object] | None:
         conn = self._connect()
         try:
-            conn.execute("BEGIN IMMEDIATE")
+            if not self._use_turso:
+                conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 "SELECT id, kind, payload_json FROM jobs WHERE status = 'pending' ORDER BY created_at ASC LIMIT 1"
             ).fetchone()
@@ -424,6 +431,7 @@ class SqliteStore:
                 "event_type": r["event_type"],
                 "actor": r["actor"],
                 "timestamp": r["timestamp"],
+                "note": r["note"],
                 "payload": json.loads(r["after_json"]) if r["after_json"] else {"note": r["note"]},
             }
             for r in rows

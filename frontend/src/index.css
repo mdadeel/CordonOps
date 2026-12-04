@@ -5,10 +5,10 @@
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
 }
 
-/* No animation or transitions anywhere in the console. */
-*,
-*::before,
-*::after {
+/* No animation or transitions anywhere in the operator console. */
+.console-app *,
+.console-app *::before,
+.console-app *::after {
   transition: none !important;
   animation: none !important;
 }

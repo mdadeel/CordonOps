@@ -1,9 +1,11 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import type { ReactNode } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { resetDemo, setKillSwitch, setReasoningAdapter, type ReasoningMode } from '../api/client'
-import { useKillSwitch, useReasoningAdapter, useSample } from '../api/queries'
-import { fmtPct } from '../lib/format'
+import { useKillSwitch, useNotifications, useReadyStatus, useReasoningAdapter, useSample } from '../api/queries'
+import { fmtLocal, fmtPct } from '../lib/format'
+import { ActiveRoleContext, type ActiveRole } from '../lib/role'
 import { navigate } from '../lib/route'
+import { Badge } from './ui'
 
 type NavKey = 'incidents' | 'approvals' | 'budget' | 'scorecard'
 
@@ -34,14 +36,89 @@ function NavLink({ item, current }: { item: (typeof NAV)[number]; current: boole
   )
 }
 
+function SidebarControls({
+  mode,
+  modePending,
+  onSwitchMode,
+  resetPending,
+  onRequestReset,
+  errorMsg,
+}: {
+  mode: ReasoningMode
+  modePending: boolean
+  onSwitchMode: (m: ReasoningMode) => void
+  resetPending: boolean
+  onRequestReset: () => void
+  errorMsg: string | null
+}) {
+  return (
+    <div className="space-y-3 text-xs">
+      <label className="block space-y-1">
+        <span className="font-medium text-slate-700">AI / Guardrail mode</span>
+        <select
+          value={mode}
+          disabled={modePending}
+          onChange={(e) => onSwitchMode(e.target.value as ReasoningMode)}
+          className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800"
+        >
+          <option value="rules">rules (deterministic)</option>
+          <option value="llm">llm (bounded + fallback)</option>
+          <option value="fault">fault (test guardrails)</option>
+        </select>
+      </label>
+      <button
+        type="button"
+        onClick={onRequestReset}
+        disabled={resetPending}
+        className="w-full rounded border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+      >
+        {resetPending ? 'Resetting…' : 'Reset demo'}
+      </button>
+      {errorMsg && (
+        <p role="alert" className="rounded border border-red-200 bg-red-50 px-2 py-1 text-[11px] text-red-800">
+          {errorMsg}
+        </p>
+      )}
+      <p className="text-[11px] leading-snug text-slate-400">
+        Every person, service, and record in this fixture is fictional.
+      </p>
+      <a
+        href="#/"
+        onClick={(e) => {
+          e.preventDefault()
+          navigate('/')
+        }}
+        className="inline-block text-xs font-medium text-slate-600 underline-offset-2 hover:text-slate-900 hover:underline"
+      >
+        ← Back to landing
+      </a>
+    </div>
+  )
+}
+
 export function Shell({ active, children }: { active: NavKey; children: ReactNode }) {
   const qc = useQueryClient()
+  const [role, setRole] = useState<ActiveRole>('operator')
+  const [confirmKind, setConfirmKind] = useState<'reset' | 'kill' | null>(null)
+  const confirmDialogRef = useRef<HTMLDialogElement>(null)
   const { data: sample } = useSample()
   const { data: ks } = useKillSwitch()
   const { data: reasoning } = useReasoningAdapter()
+  const { data: ready } = useReadyStatus()
+  const { data: notifications } = useNotifications()
+
+  const openConfirm = (kind: 'reset' | 'kill') => {
+    setConfirmKind(kind)
+    confirmDialogRef.current?.showModal()
+  }
+
+  const closeConfirm = () => {
+    confirmDialogRef.current?.close()
+    setConfirmKind(null)
+  }
 
   const toggleKs = useMutation({
-    mutationFn: (next: boolean) => setKillSwitch(next),
+    mutationFn: (next: boolean) => setKillSwitch(next, role),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['kill-switch'] })
       void qc.invalidateQueries({ queryKey: ['incidents'] })
@@ -52,6 +129,7 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
     mutationFn: (mode: ReasoningMode) => setReasoningAdapter(mode),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['reasoning-adapter'] })
+      void qc.invalidateQueries({ queryKey: ['ready'] })
     },
   })
 
@@ -64,96 +142,229 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
 
   const ksActive = Boolean(ks?.active)
   const mode = reasoning?.mode ?? 'rules'
+  const isLive = sample?.source !== 'sample'
+  const controlError =
+    (toggleKs.error as Error | null)?.message ??
+    (switchMode.error as Error | null)?.message ??
+    (doReset.error as Error | null)?.message ??
+    null
+
+  const sidebarProps = {
+    mode,
+    modePending: switchMode.isPending,
+    onSwitchMode: (m: ReasoningMode) => switchMode.mutate(m),
+    resetPending: doReset.isPending,
+    onRequestReset: () => openConfirm('reset'),
+    errorMsg: controlError,
+  }
+
+  const pendingApprovals = (sample?.approvals ?? []).filter((a) => !a.approvalGranted).length
+  const recentNotifs = notifications ?? []
 
   return (
-    <div className="flex min-h-full flex-col md:flex-row">
-      <a
-        href="#main"
-        className="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-10 focus:rounded focus:bg-white focus:px-3 focus:py-2 focus:shadow"
-      >
-        Skip to content
-      </a>
+    <ActiveRoleContext.Provider value={{ role, setRole }}>
+      <div className="console-app flex min-h-full flex-col md:flex-row">
+        <a
+          href="#main"
+          onClick={(e) => {
+            e.preventDefault()
+            document.getElementById('main')?.focus()
+          }}
+          className="skip-link sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-30 focus:rounded focus:bg-white focus:px-3 focus:py-2 focus:shadow"
+        >
+          Skip to content
+        </a>
 
-      {/* Desktop sidebar */}
-      <aside className="hidden w-60 shrink-0 flex-col border-r border-slate-200 bg-white md:sticky md:top-0 md:flex md:h-screen">
-        <div className="px-5 py-4">
-          <p className="text-sm font-semibold tracking-tight text-slate-900">Cha-Bagan Ops</p>
-          <p className="text-xs text-slate-500">Operator console</p>
-        </div>
-        <nav aria-label="Primary" className="flex-1 px-3">
-          <ul className="space-y-0.5">
-            {NAV.map((item) => (
-              <li key={item.key}>
-                <NavLink item={item} current={item.key === active} />
-              </li>
-            ))}
-          </ul>
-        </nav>
-        <div className="space-y-3 border-t border-slate-200 px-4 py-3 text-xs">
-          <div className="flex items-center justify-between gap-2">
-            <span className="font-medium text-slate-700">Kill switch</span>
-            <button
-              type="button"
-              onClick={() => toggleKs.mutate(!ksActive)}
-              disabled={toggleKs.isPending}
-              className={`rounded px-2 py-1 font-mono text-[11px] font-medium ${
-                ksActive
-                  ? 'bg-red-600 text-white hover:bg-red-700'
-                  : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
-              }`}
-            >
-              {ksActive ? 'ACTIVE' : 'ARMED'}
-            </button>
-          </div>
-          <label className="block space-y-1">
-            <span className="font-medium text-slate-700">AI / Guardrail mode</span>
-            <select
-              value={mode}
-              disabled={switchMode.isPending}
-              onChange={(e) => switchMode.mutate(e.target.value as ReasoningMode)}
-              className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800"
-            >
-              <option value="rules">rules (deterministic)</option>
-              <option value="llm">llm (bounded + fallback)</option>
-              <option value="fault">fault (Test AI Guardrails)</option>
-            </select>
-          </label>
-          <button
-            type="button"
-            onClick={() => doReset.mutate()}
-            disabled={doReset.isPending}
-            className="w-full rounded border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
-          >
-            {doReset.isPending ? 'Resetting…' : 'Reset Demo'}
-          </button>
-        </div>
-      </aside>
-
-      <div className="flex min-w-0 flex-1 flex-col">
-        {/* Mobile top bar: brand and horizontally scrollable navigation */}
-        <div className="border-b border-slate-200 bg-white md:hidden">
-          <div className="flex items-baseline justify-between px-4 pt-3">
+        {/* Desktop sidebar: sticky full-height with non-scrolling pinned footer */}
+        <aside className="sidebar hidden w-60 shrink-0 flex-col border-r border-slate-200 bg-white md:sticky md:top-0 md:flex md:h-screen md:overflow-hidden">
+          <div className="shrink-0 px-5 py-4">
             <p className="text-sm font-semibold tracking-tight text-slate-900">Cha-Bagan Ops</p>
-            <p className="text-xs text-slate-500">Sample data</p>
+            <p className="text-xs text-slate-500">Operator console</p>
           </div>
-          <nav aria-label="Primary mobile" className="flex gap-1 overflow-x-auto px-3 pb-2 pt-2">
-            {NAV.map((item) => (
-              <NavLink key={item.key} item={item} current={item.key === active} />
-            ))}
+          <nav aria-label="Primary" className="min-h-0 flex-1 overflow-y-auto px-3">
+            <ul className="space-y-0.5">
+              {NAV.map((item) => (
+                <li key={item.key}>
+                  <NavLink item={item} current={item.key === active} />
+                </li>
+              ))}
+            </ul>
           </nav>
+          <footer className="shrink-0 border-t border-slate-200 bg-white px-4 py-3">
+            <SidebarControls {...sidebarProps} />
+          </footer>
+        </aside>
+
+        <div className="flex min-w-0 flex-1 flex-col">
+          {/* Mobile top bar */}
+          <div className="border-b border-slate-200 bg-white md:hidden">
+            <div className="flex items-center justify-between px-4 pt-3">
+              <p className="text-sm font-semibold tracking-tight text-slate-900">Cha-Bagan Ops</p>
+              <Badge tone={isLive ? 'green' : 'amber'}>{isLive ? 'Live API' : 'Offline fallback'}</Badge>
+            </div>
+            <nav aria-label="Primary mobile" className="flex gap-1 overflow-x-auto px-3 pb-2 pt-2">
+              {NAV.map((item) => (
+                <NavLink key={item.key} item={item} current={item.key === active} />
+              ))}
+            </nav>
+            <details className="border-t border-slate-100 px-4 py-2 text-xs">
+              <summary className="cursor-pointer font-medium text-slate-700">
+                Operator controls {ksActive ? '· Kill switch ACTIVE' : ''}
+              </summary>
+              <div className="pt-3">
+                <SidebarControls {...sidebarProps} />
+              </div>
+            </details>
+          </div>
+
+          {/* Sticky topbar with status on the left and role + kill switch aligned right */}
+          <header className="topbar sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white/95 px-4 py-2.5 backdrop-blur-xs md:px-8">
+            <div className="flex flex-wrap items-center gap-2 text-sm text-slate-600">
+              <span>
+                Edge objective <span className="font-mono">{sample ? fmtPct(sample.objective, 1) : '—'}</span> over 30d
+              </span>
+              <Badge tone={isLive ? 'green' : 'amber'}>{isLive ? 'SQLite WAL · Live' : 'Offline fallback'}</Badge>
+              {ready?.adapters && (
+                <span className="hidden font-mono text-xs text-slate-500 xl:inline">
+                  {ready.adapters.metrics}/{mode}/{ready.adapters.remediation}
+                </span>
+              )}
+              {pendingApprovals > 0 && (
+                <a href="#/approvals" className="text-xs font-medium text-amber-800 underline-offset-2 hover:underline">
+                  {pendingApprovals} awaiting approval
+                </a>
+              )}
+            </div>
+
+            <div className="ml-auto flex flex-wrap items-center gap-2 text-xs text-slate-600">
+              <span className="topbar-clock hidden text-slate-500 sm:inline">Asia/Dhaka (+06:00)</span>
+              <details className="relative">
+                <summary className="cursor-pointer list-none rounded border border-slate-200 bg-white px-2 py-1 text-slate-700 hover:bg-slate-50">
+                  Alerts ({recentNotifs.length})
+                </summary>
+                <div className="absolute right-0 z-30 mt-1 w-72 rounded-md border border-slate-200 bg-white p-2 shadow-md">
+                  <p className="border-b border-slate-100 pb-1 text-xs font-semibold text-slate-900">In-app notifications</p>
+                  {recentNotifs.length === 0 ? (
+                    <p className="py-2 text-xs text-slate-500">No notifications recorded.</p>
+                  ) : (
+                    <ul className="max-h-56 divide-y divide-slate-100 overflow-auto">
+                      {recentNotifs.slice(0, 8).map((n, idx) => (
+                        <li key={`${n.timestamp}-${idx}`} className="py-1.5 text-[11px]">
+                          <div className="flex justify-between font-mono text-slate-700">
+                            <span>{String(n.payload?.incident_id ?? n.channel)}</span>
+                            <span className="text-slate-400">{fmtLocal(n.timestamp)}</span>
+                          </div>
+                          <p className="text-slate-600">
+                            {String(n.payload?.severity ?? '')} · {String(n.payload?.status ?? '')}
+                          </p>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </details>
+              <label className="flex items-center gap-1.5">
+                <span className="sr-only">Active role</span>
+                <select
+                  id="active-role"
+                  aria-label="Active role"
+                  value={role}
+                  onChange={(e) => setRole(e.target.value as ActiveRole)}
+                  className="rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-800"
+                >
+                  <option value="operator">SRE on call (operator)</option>
+                  <option value="sre-lead">Platform engineer (sre-lead)</option>
+                  <option value="viewer">Observer (viewer · 403)</option>
+                </select>
+              </label>
+              <button
+                type="button"
+                aria-pressed={ksActive}
+                onClick={() => openConfirm('kill')}
+                disabled={toggleKs.isPending}
+                className={`ui-button--secondary whitespace-nowrap rounded px-2.5 py-1 font-mono text-xs font-medium ${
+                  ksActive
+                    ? 'bg-red-600 text-white hover:bg-red-700'
+                    : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                Kill switch: {ksActive ? 'ACTIVE' : 'ARMED'}
+              </button>
+            </div>
+          </header>
+
+          <dialog
+            ref={confirmDialogRef}
+            onClose={() => setConfirmKind(null)}
+            className="m-auto w-full max-w-md rounded-md border border-slate-200 bg-white p-5 shadow-lg backdrop:bg-slate-900/40"
+          >
+            {confirmKind === 'reset' && (
+              <div className="space-y-3">
+                <h2 className="text-base font-semibold text-slate-900">Reset demo state?</h2>
+                <p className="text-sm text-slate-600">
+                  This clears all loaded incidents, audit logs, idempotency keys, and jobs in SQLite, and resets the kill switch to ARMED.
+                </p>
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={closeConfirm}
+                    className="rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      doReset.mutate()
+                      closeConfirm()
+                    }}
+                    className="rounded bg-red-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-700"
+                  >
+                    Confirm reset
+                  </button>
+                </div>
+              </div>
+            )}
+            {confirmKind === 'kill' && (
+              <div className="space-y-3">
+                <h2 className="text-base font-semibold text-slate-900">
+                  {ksActive ? 'Disarm global kill switch?' : 'Activate global kill switch?'}
+                </h2>
+                <p className="text-sm text-slate-600">
+                  {ksActive
+                    ? 'Restores normal guardrail-gated remediation execution. You can re-arm at any time.'
+                    : 'Immediately blocks all automated and operator-approved remediations (returns 409 KILL_SWITCH_ACTIVE) until disarmed.'}
+                </p>
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={closeConfirm}
+                    className="rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      toggleKs.mutate(!ksActive)
+                      closeConfirm()
+                    }}
+                    className={`rounded px-3 py-1.5 text-xs font-medium text-white ${
+                      ksActive ? 'bg-slate-900 hover:bg-slate-700' : 'bg-red-600 hover:bg-red-700'
+                    }`}
+                  >
+                    {ksActive ? 'Disarm kill switch' : 'Activate kill switch'}
+                  </button>
+                </div>
+              </div>
+            )}
+          </dialog>
+
+          <main id="main" tabIndex={-1} className="mx-auto w-full max-w-6xl min-w-0 flex-1 px-4 py-6 focus:outline-none md:px-8 md:py-8">
+            {children}
+          </main>
         </div>
-
-        <header className="flex flex-col gap-0.5 border-b border-slate-200 bg-white px-4 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4 md:px-8">
-          <p className="text-sm text-slate-600">
-            Edge objective <span className="font-mono">{sample ? fmtPct(sample.objective, 1) : '—'}</span> over 30 days
-          </p>
-          <p className="text-xs text-slate-500">Times in Asia/Dhaka (UTC+06:00)</p>
-        </header>
-
-        <main id="main" tabIndex={-1} className="mx-auto w-full max-w-6xl min-w-0 flex-1 px-4 py-6 focus:outline-none md:px-8 md:py-8">
-          {children}
-        </main>
       </div>
-    </div>
+    </ActiveRoleContext.Provider>
   )
 }

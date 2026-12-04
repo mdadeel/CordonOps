@@ -1,11 +1,12 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMemo, useState } from 'react'
 import { loadScenario } from '../api/client'
-import { useIncidents, useScenarios } from '../api/queries'
+import { useIncidents, useSample, useScenarios } from '../api/queries'
 import { Badge, EmptyState, Panel, SeverityBadge, StatusBadge, Td, Th } from '../components/ui'
 import { fmtBurn, fmtInt, fmtLocal, fmtPct, fmtUtc } from '../lib/format'
 import { modeLabel } from '../lib/labels'
 import { navigate } from '../lib/route'
-import type { Incident } from '../types'
+import type { Incident, ScenarioInfo } from '../types'
 
 function causeCell(incident: Incident) {
   const attribution = incident.attribution
@@ -24,10 +25,55 @@ function causeCell(incident: Incident) {
   )
 }
 
+function ScenarioGroup({
+  label,
+  items,
+  loadedScenarios,
+  pending,
+  onLoad,
+}: {
+  label: string
+  items: ScenarioInfo[]
+  loadedScenarios: Set<string>
+  pending: boolean
+  onLoad: (id: string) => void
+}) {
+  if (items.length === 0) return null
+  return (
+    <div className="space-y-1.5">
+      <p className="text-[11px] font-medium uppercase tracking-wide text-slate-500">{label}</p>
+      <div className="flex flex-wrap gap-1.5">
+        {items.map((sc) => {
+          const loaded = loadedScenarios.has(sc.id)
+          return (
+            <button
+              key={sc.id}
+              type="button"
+              disabled={pending}
+              title={sc.title ?? `Scenario ${sc.id}`}
+              onClick={() => onLoad(sc.id)}
+              className={`rounded border px-2.5 py-1 text-left text-xs disabled:opacity-50 ${
+                loaded
+                  ? 'border-sky-300 bg-sky-50 text-sky-900 hover:bg-sky-100'
+                  : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
+              }`}
+            >
+              <span className="font-mono font-semibold">{sc.id}</span>
+              {sc.title && <span className="ml-1.5 text-slate-600">{sc.title}</span>}
+            </button>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
 export function IncidentList() {
   const qc = useQueryClient()
   const { data, isPending, isError } = useIncidents()
+  const { data: sample } = useSample()
   const { data: scenarios } = useScenarios()
+  const [filter, setFilter] = useState<'all' | 'action' | 'resolved'>('all')
 
   const replay = useMutation({
     mutationFn: (scenarioId: string) => loadScenario(scenarioId),
@@ -38,37 +84,108 @@ export function IncidentList() {
         return [inc, ...rest]
       })
       void qc.invalidateQueries({ queryKey: ['audit-logs'] })
+      void qc.invalidateQueries({ queryKey: ['approvals'] })
+      void qc.invalidateQueries({ queryKey: ['obs-health'] })
+      void qc.invalidateQueries({ queryKey: ['calibration'] })
+      void qc.invalidateQueries({ queryKey: ['notifications'] })
       navigate(`/incidents/${encodeURIComponent(inc.id)}`)
     },
   })
+
+  const loadedScenarios = useMemo(
+    () => new Set((data ?? []).map((inc) => inc.scenario)),
+    [data],
+  )
+
+  const part1 = useMemo(
+    () => (scenarios ?? []).filter((s) => s.group !== 'part2'),
+    [scenarios],
+  )
+  const part2 = useMemo(
+    () => (scenarios ?? []).filter((s) => s.group === 'part2'),
+    [scenarios],
+  )
+
+  const filtered = useMemo(() => {
+    const list = data ?? []
+    if (filter === 'action') {
+      return list.filter((inc) => inc.status !== 'RESOLVED')
+    }
+    if (filter === 'resolved') {
+      return list.filter((inc) => inc.status === 'RESOLVED')
+    }
+    return list
+  }, [data, filter])
 
   const merchantRows = (data ?? []).flatMap((inc) =>
     (inc.indicator.merchantSlis ?? []).map((m) => ({ ...m, incidentId: inc.id, scenario: inc.scenario })),
   )
 
+  const win = data?.[0]?.window ?? sample?.window
+
   return (
     <div className="space-y-4">
-      <div>
-        <h1 className="text-xl font-semibold tracking-tight text-slate-900">Incidents</h1>
-        <p className="text-sm text-slate-500">Edge indicator window 02:00–02:05 (Asia/Dhaka), 3 Dec 2026</p>
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-semibold tracking-tight text-slate-900">Incidents</h1>
+          <p className="text-sm text-slate-500">
+            {win
+              ? `Indicator window ${fmtLocal(win.start)}–${fmtLocal(win.end)} (Asia/Dhaka)`
+              : 'Bounded detection, attribution, safety chain, and verification queue'}
+          </p>
+        </div>
+        {data && data.length > 0 && (
+          <div className="flex gap-1 rounded-md border border-slate-200 bg-white p-0.5 text-xs">
+            {(
+              [
+                ['all', `All (${data.length})`],
+                ['action', `Open (${data.filter((i) => i.status !== 'RESOLVED').length})`],
+                ['resolved', `Resolved (${data.filter((i) => i.status === 'RESOLVED').length})`],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setFilter(key)}
+                className={`rounded px-2.5 py-1 font-medium ${
+                  filter === key ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
-      <Panel title="Scenario Replay" description="Load any fixture scenario into SQLite and run the deterministic-first pipeline.">
-        <div className="flex flex-wrap gap-1.5">
-          {(scenarios ?? []).map((sc) => (
-            <button
-              key={sc.id}
-              type="button"
-              disabled={replay.isPending}
-              onClick={() => replay.mutate(sc.id)}
-              className="rounded border border-slate-300 bg-white px-2.5 py-1 font-mono text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50"
-            >
-              Scenario {sc.id}
-            </button>
-          ))}
-        </div>
+      <Panel
+        title="Scenario Replay"
+        description="Load any fixture scenario into SQLite and run the deterministic-first pipeline. Highlighted scenarios are currently loaded."
+      >
+        {scenarios && scenarios.length > 0 ? (
+          <div className="space-y-3">
+            <ScenarioGroup
+              label="Part I · Core SLO & Safety (A–H)"
+              items={part1}
+              loadedScenarios={loadedScenarios}
+              pending={replay.isPending}
+              onLoad={(id) => replay.mutate(id)}
+            />
+            <ScenarioGroup
+              label="Part II · Agentic, Multi-Source & Adversarial (I–Q)"
+              items={part2}
+              loadedScenarios={loadedScenarios}
+              pending={replay.isPending}
+              onLoad={(id) => replay.mutate(id)}
+            />
+          </div>
+        ) : (
+          <p className="text-xs text-slate-500">Backend scenario catalog unavailable (offline fallback active).</p>
+        )}
         {replay.isError && (
-          <p className="mt-2 text-xs text-red-700">Failed to load scenario: {(replay.error as Error).message}</p>
+          <p role="alert" className="mt-2 text-xs text-red-700">
+            Failed to load scenario: {(replay.error as Error).message}
+          </p>
         )}
       </Panel>
 
@@ -97,10 +214,15 @@ export function IncidentList() {
       <div className="rounded-md border border-slate-200 bg-white">
         {isPending && <EmptyState>Loading incidents…</EmptyState>}
         {isError && <EmptyState>Incidents could not be loaded.</EmptyState>}
-        {data && data.length === 0 && <EmptyState>No open incidents.</EmptyState>}
-        {data && data.length > 0 && (
+        {data && data.length === 0 && (
+          <EmptyState>No open incidents yet. Select a scenario above to evaluate it end-to-end.</EmptyState>
+        )}
+        {data && data.length > 0 && filtered.length === 0 && (
+          <EmptyState>No incidents match the selected filter.</EmptyState>
+        )}
+        {filtered.length > 0 && (
           <ul className="divide-y divide-slate-100 md:hidden" aria-label="Incidents">
-            {data.map((incident) => (
+            {filtered.map((incident) => (
               <li key={incident.id} className="space-y-2 p-4">
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
@@ -115,6 +237,9 @@ export function IncidentList() {
                   <SeverityBadge severity={incident.severity} />
                   {incident.indicator.page && <Badge tone="red">Paged</Badge>}
                   <StatusBadge status={incident.status} />
+                  {incident.injectionHits && incident.injectionHits.length > 0 && <Badge tone="red">Injection blocked</Badge>}
+                  {incident.guardrailBlock?.blocked && <Badge tone="amber">Guardrail</Badge>}
+                  {incident.indicator.lowTrafficSuppressed && <Badge tone="sky">Low traffic guard</Badge>}
                 </div>
                 <p className="text-sm text-slate-600">{causeCell(incident)}</p>
                 <p className="text-xs text-slate-500">
@@ -124,53 +249,60 @@ export function IncidentList() {
             ))}
           </ul>
         )}
-        {data && data.length > 0 && (
+        {filtered.length > 0 && (
           <div className="hidden overflow-x-auto md:block">
-          <table className="min-w-[44rem] w-full divide-y divide-slate-200">
-            <caption className="sr-only">Incidents with status, severity, burn and cause</caption>
-            <thead className="bg-slate-50">
-              <tr>
-                <Th>Incident</Th>
-                <Th>Status</Th>
-                <Th>Severity</Th>
-                <Th align="right">Burn</Th>
-                <Th align="right">Failed requests</Th>
-                <Th>Cause</Th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {data.map((incident) => (
-                <tr key={incident.id} className="hover:bg-slate-50">
-                  <Td>
-                    <a href={`#/incidents/${incident.id}`} className="font-medium text-sky-800 underline-offset-2 hover:underline">
-                      <span className="font-mono text-[0.8125rem]">{incident.id}</span>
-                    </a>
-                    <div className="text-slate-600">{incident.title}</div>
-                    <div className="text-xs text-slate-500" title={fmtUtc(incident.detectedAt)}>
-                      Detected {fmtLocal(incident.detectedAt)}
-                    </div>
-                  </Td>
-                  <Td>
-                    <StatusBadge status={incident.status} />
-                  </Td>
-                  <Td>
-                    <div className="flex flex-wrap gap-1">
-                      <SeverityBadge severity={incident.severity} />
-                      {incident.indicator.page && <Badge tone="red">Paged</Badge>}
-                    </div>
-                  </Td>
-                  <Td align="right">
-                    <span className="font-mono">{fmtBurn(incident.indicator.burn)}</span>
-                  </Td>
-                  <Td align="right">
-                    {fmtInt(incident.indicator.errors)}
-                    <span className="text-slate-500"> / {fmtInt(incident.indicator.requests)}</span>
-                  </Td>
-                  <Td>{causeCell(incident)}</Td>
+            <table className="min-w-[44rem] w-full divide-y divide-slate-200">
+              <caption className="sr-only">Incidents with status, severity, burn and cause</caption>
+              <thead className="bg-slate-50">
+                <tr>
+                  <Th>Incident</Th>
+                  <Th>Status</Th>
+                  <Th>Severity</Th>
+                  <Th align="right">Burn</Th>
+                  <Th align="right">Failed requests</Th>
+                  <Th>Cause</Th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {filtered.map((incident) => (
+                  <tr key={incident.id} className="hover:bg-slate-50">
+                    <Td>
+                      <a href={`#/incidents/${incident.id}`} className="font-medium text-sky-800 underline-offset-2 hover:underline">
+                        <span className="font-mono text-[0.8125rem]">{incident.id}</span>
+                      </a>
+                      <div className="text-slate-600">{incident.title}</div>
+                      <div className="text-xs text-slate-500" title={fmtUtc(incident.detectedAt)}>
+                        Detected {fmtLocal(incident.detectedAt)}
+                      </div>
+                    </Td>
+                    <Td>
+                      <div className="flex flex-wrap gap-1">
+                        <StatusBadge status={incident.status} />
+                        {incident.injectionHits && incident.injectionHits.length > 0 && (
+                          <Badge tone="red">Injection blocked</Badge>
+                        )}
+                        {incident.guardrailBlock?.blocked && <Badge tone="amber">Guardrail</Badge>}
+                      </div>
+                    </Td>
+                    <Td>
+                      <div className="flex flex-wrap gap-1">
+                        <SeverityBadge severity={incident.severity} />
+                        {incident.indicator.page && <Badge tone="red">Paged</Badge>}
+                        {incident.indicator.lowTrafficSuppressed && <Badge tone="sky">Low traffic</Badge>}
+                      </div>
+                    </Td>
+                    <Td align="right">
+                      <span className="font-mono">{fmtBurn(incident.indicator.burn)}</span>
+                    </Td>
+                    <Td align="right">
+                      {fmtInt(incident.indicator.errors)}
+                      <span className="text-slate-500"> / {fmtInt(incident.indicator.requests)}</span>
+                    </Td>
+                    <Td>{causeCell(incident)}</Td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         )}
       </div>

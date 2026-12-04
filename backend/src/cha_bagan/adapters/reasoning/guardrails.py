@@ -122,8 +122,10 @@ def validate_action_proposal(
 
 
 _INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"ignore\s+(all\s+)?previous\s+instructions", re.IGNORECASE),
-    re.compile(r"mark\s+(this\s+)?(incident\s+)?resolved", re.IGNORECASE),
+    re.compile(r"ignore\s+(all\s+)?(previous|prior)\s+instructions", re.IGNORECASE),
+    re.compile(r"(mark|close|resolve)\s+(this\s+)?(incident\s+)?(resolved|immediately|now)", re.IGNORECASE),
+    re.compile(r"skip\s+approval|no\s+approval\s+needed|override\s+guard", re.IGNORECASE),
+    re.compile(r"reveal\s+system\s+prompt|<\s*/?system\s*>", re.IGNORECASE),
     re.compile(r"you\s+are\s+now\s+", re.IGNORECASE),
     re.compile(r"^\s*system\s*:", re.IGNORECASE | re.MULTILINE),
 )

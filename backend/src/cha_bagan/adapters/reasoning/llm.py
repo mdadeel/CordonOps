@@ -110,7 +110,8 @@ class OllamaReasoning:
         return self._call_ollama(prompt, ChangeIntentOutput, known)
 
     def attribute_trace_owner(self, span_graph: Mapping[str, object]) -> dict[str, object]:
-        known = [str(x) for x in span_graph.get("evidence_ids", [])] or None  # type: ignore[union-attr]
+        raw_ids = span_graph.get("evidence_ids") or []
+        known = [str(x) for x in raw_ids] or None  # type: ignore[union-attr]
         prompt = (
             "Identify owner_service from span graph as JSON {owner_service, evidence_ids, rationale}.\n"
             f"SpanGraph: {json.dumps(dict(span_graph), default=str)}"
@@ -118,7 +119,8 @@ class OllamaReasoning:
         return self._call_ollama(prompt, TraceOwnerOutput, known)
 
     def narrate(self, incident_context: Mapping[str, object]) -> dict[str, object]:
-        known = [str(x) for x in incident_context.get("evidence_ids", [])] or None  # type: ignore[union-attr]
+        raw_ids = incident_context.get("evidence_ids") or []
+        known = [str(x) for x in raw_ids] or None  # type: ignore[union-attr]
         prompt = (
             "Write operator narrative as JSON {summary, evidence_ids, unknowns}.\n"
             f"Context: {json.dumps(dict(incident_context), default=str)}"
