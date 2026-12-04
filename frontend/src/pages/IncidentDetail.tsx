@@ -5,6 +5,8 @@ import {
   approveIncident,
   closeIncident,
   executeIncident,
+  overrideIncident,
+  setAutonomy,
   verifyIncident,
 } from '../api/client'
 import { useApprovals, useAuditLogs, useIncident, useSample } from '../api/queries'
@@ -214,6 +216,9 @@ export function IncidentDetail({ id }: { id: string }) {
   const [symptomCleared, setSymptomCleared] = useState(true)
   const [conflict, setConflict] = useState<{ code: string; message: string } | null>(null)
   const [replayNote, setReplayNote] = useState<string | null>(null)
+  const [editObj, setEditObj] = useState('')
+  const [editField, setEditField] = useState('')
+  const [editNote, setEditNote] = useState('')
 
   const invalidate = () => {
     void qc.invalidateQueries({ queryKey: ['incident', id] })
@@ -262,6 +267,26 @@ export function IncidentDetail({ id }: { id: string }) {
     mutationFn: () => closeIncident(id),
     onSuccess: () => {
       setConflict(null)
+      invalidate()
+    },
+    onError: onActionError,
+  })
+
+  const autonomyMut = useMutation({
+    mutationFn: (level: 'L0' | 'L1' | 'L2' | 'L3') => setAutonomy(id, level),
+    onSuccess: () => invalidate(),
+    onError: onActionError,
+  })
+
+  const overrideMut = useMutation({
+    mutationFn: () =>
+      overrideIncident(id, {
+        object_ref: editObj || undefined,
+        field: editField || undefined,
+        note: editNote,
+      }),
+    onSuccess: () => {
+      setEditNote('')
       invalidate()
     },
     onError: onActionError,
@@ -357,6 +382,72 @@ export function IncidentDetail({ id }: { id: string }) {
 
           <Panel id="cause" title="Cause" description="Attributed only when mechanism, timing and evidence agree.">
             <CausePanel attribution={attribution} />
+            <div className="mt-4 border-t border-slate-200 pt-3">
+              <p className="text-xs font-medium text-slate-700">Operator correction / override</p>
+              <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <input
+                  type="text"
+                  placeholder="Object (e.g. DestinationRule/...)"
+                  value={editObj}
+                  onChange={(e) => setEditObj(e.target.value)}
+                  className="rounded border border-slate-300 px-2 py-1 text-xs"
+                />
+                <input
+                  type="text"
+                  placeholder="Field"
+                  value={editField}
+                  onChange={(e) => setEditField(e.target.value)}
+                  className="rounded border border-slate-300 px-2 py-1 text-xs"
+                />
+                <input
+                  type="text"
+                  placeholder="Correction note"
+                  value={editNote}
+                  onChange={(e) => setEditNote(e.target.value)}
+                  className="rounded border border-slate-300 px-2 py-1 text-xs"
+                />
+              </div>
+              <div className="mt-2">
+                <Button disabled={overrideMut.isPending} onClick={() => overrideMut.mutate()}>
+                  Save correction
+                </Button>
+              </div>
+            </div>
+          </Panel>
+
+          <Panel id="trajectory" title="Agent Trajectory" description="Bounded loop steps (Observe → Plan → Act → Reflect) with guardrail decisions.">
+            {incident.trajectory && incident.trajectory.length > 0 ? (
+              <div className="-m-4 overflow-x-auto">
+                <table className="min-w-full divide-y divide-slate-200 text-xs">
+                  <thead className="bg-slate-50">
+                    <tr>
+                      <Th>#</Th>
+                      <Th>Phase</Th>
+                      <Th>Tool</Th>
+                      <Th>Guardrail</Th>
+                      <Th>Rationale</Th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {incident.trajectory.map((step) => (
+                      <tr key={step.step}>
+                        <Td className="font-mono">{step.step}</Td>
+                        <Td>{step.phase}</Td>
+                        <Td className="font-mono">{step.tool}</Td>
+                        <Td>
+                          <Badge tone={step.guardrail_decision === 'ALLOWED' ? 'green' : 'amber'}>
+                            {step.guardrail_decision}
+                          </Badge>
+                        </Td>
+                        <Td className="text-slate-700">{step.reasoning_summary}</Td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <EmptyState>No trajectory steps recorded.</EmptyState>
+            )}
           </Panel>
 
           <Panel id="chain" title="Safety chain" description="Guards run in a fixed order. The first blocking guard wins.">
@@ -421,6 +512,20 @@ export function IncidentDetail({ id }: { id: string }) {
 
           <Panel id="action" title="Remediation & Verification" description="Human-approved execution, idempotency, and two-stage verify.">
             <div className="space-y-3">
+              <label className="block text-xs">
+                <span className="font-medium text-slate-700">Autonomy level</span>
+                <select
+                  value={incident.autonomyLevel ?? 'L2'}
+                  disabled={autonomyMut.isPending}
+                  onChange={(e) => autonomyMut.mutate(e.target.value as 'L0' | 'L1' | 'L2' | 'L3')}
+                  className="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800"
+                >
+                  <option value="L0">L0 · Observe only</option>
+                  <option value="L1">L1 · Suggest</option>
+                  <option value="L2">L2 · Act with approval</option>
+                  <option value="L3">L3 · Act within guardrails</option>
+                </select>
+              </label>
               {conflict && (
                 <div className="rounded border border-red-300 bg-red-50 p-3 text-xs text-red-900">
                   <p className="font-mono font-semibold">409 {conflict.code}</p>

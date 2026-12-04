@@ -15,6 +15,7 @@ from cha_bagan.adapters.reasoning.fault import FaultReasoning
 from cha_bagan.adapters.reasoning.guardrails import GuardrailViolation
 from cha_bagan.adapters.reasoning.llm import FreeTierLLMReasoning, OllamaReasoning
 from cha_bagan.adapters.reasoning.rules import RulesReasoning
+from cha_bagan.adapters.remediation.git_pr import GitPRSagaRemediation
 from cha_bagan.adapters.remediation.simulated import SimulatedClusterRemediation
 from cha_bagan.adapters.telemetry.fixture import (
     FixtureLogs,
@@ -22,7 +23,10 @@ from cha_bagan.adapters.telemetry.fixture import (
     FixtureTraces,
 )
 from cha_bagan.config import config_dir, load_agent, load_slo
+from cha_bagan.core.agent.loop import AutonomyLevel, BoundedAgentLoop
 from cha_bagan.core.domain import ConfigRevision, HistoryEvent
+from cha_bagan.core.learn.calibration import compute_calibration, generate_post_incident_review
+from cha_bagan.obs.telemetry import SELF_TELEMETRY
 from cha_bagan.core.guardrails.validator import (
     detect_prompt_injection,
     validate_reasoning_output,
@@ -37,6 +41,7 @@ from cha_bagan.core.safety.chain import (
 from cha_bagan.core.slo.exclusions import (
     build_rules,
     compute_indicator,
+    compute_latency_p99,
     compute_merchant_slis,
     detect_data_gaps,
     is_low_traffic_suppressed,
@@ -202,6 +207,8 @@ def load_and_evaluate_scenario(scenario_id: str, store: SqliteStore | None = Non
     low_traffic_suppressed = is_low_traffic_suppressed(scenario.observations, min_requests=min_requests)
     data_quality_flags = detect_data_gaps(raw_counters)
     merchant_slis = compute_merchant_slis(scenario.metrics, raw_counters=raw_counters)
+    latency_p99_ms = compute_latency_p99(scenario.metrics, scenario.observations)
+    budgeting_method = primary_svc.budgeting_method if primary_svc else "occurrences"
     severity, _severity_reason = assign_severity(
         indicator, BlastRadius(scope="service", name=primary_svc_name)
     )
@@ -312,12 +319,44 @@ def load_and_evaluate_scenario(scenario_id: str, store: SqliteStore | None = Non
         status = "AWAITING_APPROVAL"
 
     attr_change_id = attribution.change_event
+    autonomy_level: AutonomyLevel = agent_cfg.autonomy.default  # type: ignore[assignment]
+    kill_active = bool(store.get_kill_switch().get("enabled", False))
+    agent_tools = {
+        "query_metrics": lambda args: {"count": len(scenario.metrics), "burn_rate": round(indicator.burn_rate, 2)},
+        "query_logs": lambda args: {"count": len(scenario.logs)},
+        "get_trace": lambda args: {"count": len(scenario.spans), "gaps": len(bundle.gaps)},
+        "list_changes": lambda args: {"count": len(scenario.changes)},
+        "propose_attribution": lambda args: {"status": attribution.status, "object": attribution.object_ref},
+        "propose_plan": lambda args: {"action": "open_revert_pr", "target": attribution.object_ref or primary_svc_name},
+        "open_revert_pr": lambda args: {"pr": "simulated-pending-approval"},
+    }
+    agent_plan: list[tuple[Any, str, dict[str, Any], str]] = [
+        ("Observe", "query_metrics", {"service": primary_svc_name}, "Compute edge indicator & burn rate"),
+        ("Observe", "query_logs", {"service": primary_svc_name}, "Inspect proxy response_flags"),
+        ("Observe", "get_trace", {"service": primary_svc_name}, "Correlate failing client/server spans"),
+        ("Observe", "list_changes", {"service": primary_svc_name}, "Search 4 change sources"),
+        ("Plan", "propose_attribution", {"change_id": attr_change_id}, "Attribute cause with evidence"),
+        ("Plan", "propose_plan", {"target": attribution.object_ref}, "Build recovery ladder plan"),
+    ]
+    if is_burning and attribution.status == "attributed":
+        agent_plan.append(
+            ("Act", "open_revert_pr", {"target": attribution.object_ref, "idempotent_reversible": True}, "Revert config via PR")
+        )
+    agent_run = BoundedAgentLoop(agent_tools).run(
+        agent_plan,
+        autonomy_level=autonomy_level,
+        kill_switch=kill_active,
+        approval_granted=False,
+    )
+
     incident_doc: dict[str, Any] = {
         "id": incident_id,
         "scenario_id": scenario.letter,
         "status": status,
         "severity": severity,
         "is_burning": is_burning,
+        "autonomy_level": agent_run.autonomy_level,
+        "trajectory": agent_run.trajectory,
         "approval_granted": False,
         "fallback_reason": fallback_reason,
         "verified": {"cause_reverted": False, "symptom_cleared": False},
@@ -336,6 +375,8 @@ def load_and_evaluate_scenario(scenario_id: str, store: SqliteStore | None = Non
             "data_quality_flags": data_quality_flags,
             "merchant_slis": merchant_slis,
             "low_traffic_suppressed": low_traffic_suppressed,
+            "latency_p99_ms": latency_p99_ms,
+            "budgeting_method": budgeting_method,
         },
         "attribution": {
             "status": attribution.status,
@@ -348,6 +389,7 @@ def load_and_evaluate_scenario(scenario_id: str, store: SqliteStore | None = Non
             "evidence": [asdict(e) for e in attribution.evidence],
             "gaps": [asdict(g) for g in bundle.gaps],
             "ruled_out": [c.id for c in scenario.changes if c.id != attr_change_id],
+            "sources_searched": sorted({c.source for c in scenario.changes} | {"git", "gitops", "k8s_audit", "feature_flag"}),
         },
         "changes": [
             {
@@ -376,6 +418,7 @@ def load_and_evaluate_scenario(scenario_id: str, store: SqliteStore | None = Non
     }
 
     store.save_incident(incident_id, scenario.letter, primary_svc_name, status, incident_doc)
+    SELF_TELEMETRY.record_span(f"evaluate_scenario_{scenario.letter}", "stage", status="OK")
     store.set_state("active_scenario", scenario.letter)
 
     _append_audit(
@@ -520,7 +563,17 @@ def execute_incident(
         "field": attr["field"],
         "to_value": attr["previous_value"],
     }
-    rem_result = SimulatedClusterRemediation().apply(action_payload, idempotency_key)
+    if os.getenv("REMEDIATION_ADAPTER", "simulated") == "git_pr":
+        saga_res = GitPRSagaRemediation().execute_saga(
+            target=str(target_obj),
+            field_name=str(attr.get("field") or "config"),
+            previous_value=str(attr.get("previous_value") or "200"),
+            current_value=str(attr.get("current_value") or "20"),
+            actor=actor,
+        )
+        rem_result = {"ok": saga_res["ok"], "saga": saga_res, "idempotency_key": idempotency_key}
+    else:
+        rem_result = SimulatedClusterRemediation().apply(action_payload, idempotency_key)
     rem_result["replayed"] = False
     store.set_idempotent(idempotency_key, rem_result)
     inc["status"] = "VERIFYING"
@@ -622,3 +675,119 @@ def evaluate_acceptance_scorecard() -> dict[str, Any]:
         "total": len(results),
         "cases": results,
     }
+
+
+def set_incident_autonomy(
+    incident_id: str,
+    level: AutonomyLevel,
+    actor: str = "operator",
+    store: SqliteStore | None = None,
+) -> dict[str, Any]:
+    store = store or get_store()
+    inc = get_ui_incident(incident_id, store)
+    if inc is None:
+        raise KeyError(incident_id)
+    inc["autonomy_level"] = level
+    svc = inc["indicator"].get("service", "payments-api")
+    store.save_incident(incident_id, inc["scenario_id"], svc, inc["status"], inc)
+    _append_audit(store, incident_id, "autonomy_changed", actor, {"autonomy_level": level})
+    return inc
+
+
+def override_incident_decision(
+    incident_id: str,
+    *,
+    object_ref: str | None = None,
+    field: str | None = None,
+    note: str = "",
+    actor: str = "operator",
+    store: SqliteStore | None = None,
+) -> dict[str, Any]:
+    store = store or get_store()
+    inc = get_ui_incident(incident_id, store)
+    if inc is None:
+        raise KeyError(incident_id)
+    attr = dict(inc.get("attribution") or {})
+    if object_ref:
+        attr["object_ref"] = object_ref
+    if field:
+        attr["field"] = field
+    if note:
+        attr["note"] = note
+    attr["status"] = "attributed"
+    inc["attribution"] = attr
+    inc["operator_correction"] = {"object_ref": object_ref, "field": field, "note": note, "actor": actor}
+    if inc.get("status") == "NEEDS_REVIEW":
+        inc["status"] = "AWAITING_APPROVAL"
+    svc = inc["indicator"].get("service", "payments-api")
+    store.save_incident(incident_id, inc["scenario_id"], svc, inc["status"], inc)
+    _append_audit(store, incident_id, "operator_correction", actor, inc["operator_correction"])
+    return inc
+
+
+def export_slo_spec(fmt: str = "openslo") -> str:
+    """Export active config/slo.yaml as OpenSLO or PrometheusRule YAML."""
+    import yaml
+
+    slo_cfg = load_slo(config_dir() / "slo.yaml")
+    if fmt == "prometheus":
+        rules = [
+            {
+                "alert": f"SloBurn_{name}_Tier{t.tier}",
+                "expr": f"slo_burn_rate{{service='{name}'}} > {t.factor}",
+                "for": t.short,
+                "labels": {"severity": "page", "tier": str(t.tier)},
+            }
+            for name in slo_cfg.services
+            for t in slo_cfg.burn_rate_ladder
+        ]
+        return yaml.safe_dump(
+            {
+                "apiVersion": "monitoring.coreos.com/v1",
+                "kind": "PrometheusRule",
+                "metadata": {"name": "cha-bagan-slo-rules"},
+                "spec": {"groups": [{"name": "cha-bagan.slo", "rules": rules}]},
+            },
+            sort_keys=False,
+        )
+    slos = [
+        {
+            "apiVersion": "openslo/v1",
+            "kind": "SLO",
+            "metadata": {"name": f"{name}-availability"},
+            "spec": {
+                "service": name,
+                "budgetingMethod": svc.budgeting_method.capitalize(),
+                "objectives": [{"target": svc.objective}],
+                "timeWindow": [{"duration": f"{svc.window_days}d", "isRolling": True}],
+            },
+        }
+        for name, svc in slo_cfg.services.items()
+    ]
+    return yaml.safe_dump_all(slos, sort_keys=False)
+
+
+def get_obs_health(store: SqliteStore | None = None) -> dict[str, Any]:
+    store = store or get_store()
+    incidents = list_ui_incidents(store)
+    burning = sum(1 for i in incidents if i.get("is_burning") and i.get("status") != "RESOLVED")
+    reverts = sum(
+        1
+        for i in incidents
+        if (i.get("last_conflict") or {}).get("code") == "CONTROLLER_CONFLICT"
+    )
+    return SELF_TELEMETRY.snapshot(burning_incidents=burning, self_heal_reverts=reverts)
+
+
+def get_calibration_report(store: SqliteStore | None = None) -> dict[str, Any]:
+    store = store or get_store()
+    return compute_calibration(list_ui_incidents(store))
+
+
+def get_incident_pir(incident_id: str, store: SqliteStore | None = None) -> dict[str, Any]:
+    store = store or get_store()
+    inc = get_ui_incident(incident_id, store)
+    if inc is None:
+        raise KeyError(incident_id)
+    events = store.all_audit_events(limit=200)
+    return {"incident_id": incident_id, "markdown": generate_post_incident_review(inc, events)}

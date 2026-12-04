@@ -12,6 +12,7 @@ import type {
   SampleData,
   Severity,
   Status,
+  TrajectoryStep,
 } from '../types'
 
 export type ReasoningMode = 'rules' | 'llm' | 'fault'
@@ -239,6 +240,14 @@ function normalizeIncident(raw: unknown): Incident {
         ? (doc.guardrail_block as GuardrailBlock)
         : null,
     fallbackReason: typeof doc.fallback_reason === 'string' ? doc.fallback_reason : null,
+    autonomyLevel:
+      doc.autonomy_level === 'L0' ||
+      doc.autonomy_level === 'L1' ||
+      doc.autonomy_level === 'L2' ||
+      doc.autonomy_level === 'L3'
+        ? doc.autonomy_level
+        : 'L2',
+    trajectory: Array.isArray(doc.trajectory) ? (doc.trajectory as TrajectoryStep[]) : [],
   }
 }
 
@@ -427,4 +436,31 @@ export async function getScenarios(): Promise<{ id: string; path: string }[]> {
 
 export async function getAcceptance(): Promise<AcceptanceReport> {
   return requestJson<AcceptanceReport>('/api/acceptance')
+}
+
+export async function exportSloSpec(format: 'openslo' | 'prometheus'): Promise<{ format: string; yaml: string }> {
+  return requestJson<{ format: string; yaml: string }>(`/api/slo/export?format=${format}`)
+}
+
+export async function setAutonomy(
+  incidentId: string,
+  level: 'L0' | 'L1' | 'L2' | 'L3',
+  actor = 'operator',
+): Promise<Incident> {
+  const data = await requestJson<{ incident: unknown }>(
+    `/api/incidents/${encodeURIComponent(incidentId)}/autonomy`,
+    { method: 'POST', body: JSON.stringify({ level, actor }) },
+  )
+  return normalizeIncident(data.incident)
+}
+
+export async function overrideIncident(
+  incidentId: string,
+  payload: { object_ref?: string; field?: string; note?: string; actor?: string },
+): Promise<Incident> {
+  const data = await requestJson<{ incident: unknown }>(
+    `/api/incidents/${encodeURIComponent(incidentId)}/override`,
+    { method: 'POST', body: JSON.stringify(payload) },
+  )
+  return normalizeIncident(data.incident)
 }

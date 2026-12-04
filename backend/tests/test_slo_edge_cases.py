@@ -11,7 +11,9 @@ from cha_bagan.api import service
 from cha_bagan.core.domain import MetricSeries, RequestObservation
 from cha_bagan.core.slo.exclusions import (
     compute_counter_deltas,
+    compute_latency_p99,
     compute_merchant_slis,
+    compute_timeslices_burn,
     detect_data_gaps,
     is_low_traffic_suppressed,
 )
@@ -72,3 +74,23 @@ def test_scenario_m_exposes_merchant_and_data_quality_flags(tmp_path: Path) -> N
     merchants = {m["merchant_id"]: m for m in ind["merchant_slis"]}
     assert "M-1007" in merchants
     assert merchants["M-1007"]["status"] == "CRITICAL"
+
+
+def test_latency_p99_timeslices_and_openslo_export(tmp_path: Path) -> None:
+    now = datetime(2026, 12, 3, 2, 0, tzinfo=UTC)
+    buckets = [
+        MetricSeries("B-1", "istio_request_duration_milliseconds_bucket", {"le": "100"}, now, now, 90.0),
+        MetricSeries("B-2", "istio_request_duration_milliseconds_bucket", {"le": "1000"}, now, now, 100.0),
+    ]
+    assert compute_latency_p99(buckets, []) == 1000.0
+    assert compute_timeslices_burn([999, 900], [1, 100], objective=0.999) > 0
+
+    service.reset_store_for_tests(tmp_path / "slo_export.db")
+    client = TestClient(app)
+    r_oslo = client.get("/api/slo/export?format=openslo")
+    assert r_oslo.status_code == 200
+    assert "openslo/v1" in r_oslo.json()["yaml"]
+
+    r_prom = client.get("/api/slo/export?format=prometheus")
+    assert r_prom.status_code == 200
+    assert "PrometheusRule" in r_prom.json()["yaml"]

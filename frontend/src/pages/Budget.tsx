@@ -1,5 +1,7 @@
+import { useState } from 'react'
+import { exportSloSpec } from '../api/client'
 import { useIncidents, useSample } from '../api/queries'
-import { Badge, EmptyState, Kpi, Panel, Td, Th } from '../components/ui'
+import { Badge, Button, EmptyState, Kpi, Panel, Td, Th } from '../components/ui'
 import { fmtBurn, fmtInt, fmtPct } from '../lib/format'
 
 // Appendix C: 100 requests per second over 30 days at a 99.9% objective.
@@ -10,6 +12,7 @@ const EXCLUSION_IDS = ['canary-route', 'mesh-local-rate-limit', 'retried-attempt
 export function Budget() {
   const { data: sample, isPending, isError } = useSample()
   const { data: incidents } = useIncidents()
+  const [exportedYaml, setExportedYaml] = useState<string | null>(null)
 
   if (isPending) return <EmptyState>Loading error budget…</EmptyState>
   if (isError) return <EmptyState>The error budget could not be loaded.</EmptyState>
@@ -22,12 +25,30 @@ export function Budget() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-xl font-semibold text-slate-900">Error budget</h1>
-        <p className="text-sm text-slate-500">
-          Objective {fmtPct(objective, 1)} over {WINDOW_DAYS} days at {REQUESTS_PER_SECOND} requests per second
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h1 className="text-xl font-semibold text-slate-900">Error budget</h1>
+          <p className="text-sm text-slate-500">
+            Objective {fmtPct(objective, 1)} over {WINDOW_DAYS} days at {REQUESTS_PER_SECOND} requests per second
+          </p>
+        </div>
+        <div className="flex gap-2">
+          <Button onClick={() => void exportSloSpec('openslo').then((r) => setExportedYaml(r.yaml))}>
+            Export OpenSLO
+          </Button>
+          <Button onClick={() => void exportSloSpec('prometheus').then((r) => setExportedYaml(r.yaml))}>
+            Export PrometheusRule
+          </Button>
+        </div>
       </div>
+
+      {exportedYaml && (
+        <Panel title="Exported SLO Spec" description="Generated directly from config/slo.yaml.">
+          <pre className="max-h-56 overflow-auto rounded bg-slate-900 p-3 font-mono text-xs text-slate-100">
+            {exportedYaml}
+          </pre>
+        </Panel>
+      )}
 
       <dl className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <Kpi label="Objective" value={fmtPct(objective, 1)} sub="user-visible success" />
