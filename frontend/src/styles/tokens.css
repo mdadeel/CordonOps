@@ -1,0 +1,22 @@
+:root {
+  color-scheme: dark;
+  --bg-950: #0b100c;
+  --bg-900: #111510;
+  --bg-800: #161d16;
+  --lime-400: #b2e238;
+  --lime-500: #92c60a;
+  --lime-900: #3e4a25;
+  --text: #f2f5ee;
+  --muted: #a4ada3;
+  --border: rgba(242, 245, 238, 0.12);
+  --danger: #ff5c5c;
+  --warn: #ffd800;
+  --surface-raised: #1b221b;
+  --font-display: "Space Grotesk", ui-sans-serif, system-ui, sans-serif;
+  --font-body: Inter, ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --radius-lg: 16px;
+  --radius-md: 12px;
+  --radius-sm: 8px;
+  --container: 1440px;
+}

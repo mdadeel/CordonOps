@@ -298,7 +298,7 @@ export function LandingPage() {
           </nav>
 
           <div className="nav__actions">
-            <a className="btn btn-primary btn-sm nav__cta-desktop" href="#demo">
+            <a className="btn btn-primary btn-sm nav__cta-desktop" href="/#/overview">
               Live demo
             </a>
             <button
@@ -335,7 +335,7 @@ export function LandingPage() {
               </a>
             ))}
           </nav>
-          <a className="btn btn-primary" href="#demo" onClick={() => setMenuOpen(false)}>
+          <a className="btn btn-primary" href="/#/overview" onClick={() => setMenuOpen(false)}>
             Live demo
           </a>
         </div>
@@ -1303,7 +1303,7 @@ export function LandingPage() {
                 platform refuse to act because a human made that change minutes ago.
               </p>
               <div className="actions-row">
-                <a className="btn btn-primary" href="#scenarios">
+                <a className="btn btn-primary" href="/#/scenarios">
                   Run the scenarios
                 </a>
                 <a className="btn btn-ghost" href="#chain">
@@ -1313,7 +1313,7 @@ export function LandingPage() {
               <p className="mono small">
                 24-hour build window · Local execution accepted · English interface, Bangla optional
                 ·{' '}
-                <a className="cta-console-link" href="#/incidents">
+                <a className="cta-console-link" href="/#/overview">
                   Open operator console
                 </a>
               </p>

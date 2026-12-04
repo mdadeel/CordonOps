@@ -1,5 +1,5 @@
-import { SAMPLE } from '../data/sample'
-import type { Approval, Incident, SampleData } from '../types'
+import { SAMPLE } from './fixtures/sample'
+import type { Approval, Incident, SampleData } from '../domain/types'
 
 // The API does not exist yet. Every call resolves the typed sample so the console can be built and
 // reviewed now. When the routes exist, replace the bodies with relative fetches such as
