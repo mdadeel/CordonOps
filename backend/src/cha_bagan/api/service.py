@@ -531,7 +531,11 @@ def load_and_evaluate_scenario(
             "decline_reasons": list(attribution.decline_reasons),
             "evidence": [asdict(e) for e in attribution.evidence],
             "gaps": [asdict(g) for g in bundle.gaps],
-            "ruled_out": [c.id for c in scenario.changes if c.id != attr_change_id],
+            "ruled_out": [
+                c.id
+                for c in scenario.changes
+                if c.id != attr_change_id and c.id not in {e.id for e in attribution.evidence}
+            ],
             "sources_searched": sorted({c.source for c in scenario.changes} | {"git", "gitops", "k8s_audit", "feature_flag"}),
         },
         "changes": [
