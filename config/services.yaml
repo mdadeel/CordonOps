@@ -1,0 +1,19 @@
+# Service directory (Kolapata Pay mesh). edge_path nests fan-out as a list.
+
+services:
+  - { id: gateway-edge,        owner: TEAM-PLATFORM,   edge_path: true,  depends_on: [payments-api] }
+  - { id: payments-api,        owner: TEAM-PAYMENTS,   edge_path: true,  depends_on: [ledger-service, kyc-service, fx-rates-service] }
+  - { id: ledger-service,      owner: TEAM-LEDGER,     edge_path: true,  depends_on: [] }
+  - { id: kyc-service,         owner: TEAM-RISK,       edge_path: true,  depends_on: [] }
+  - { id: fx-rates-service,    owner: TEAM-PLATFORM,   edge_path: true,  depends_on: [] }
+  - { id: fx-rates-cache,      owner: TEAM-PLATFORM,   edge_path: false, depends_on: [] }
+  - { id: settlement-service,  owner: TEAM-SETTLEMENT, edge_path: false, depends_on: [] }
+  - { id: notification-service, owner: TEAM-PLATFORM,  edge_path: false, depends_on: [] }
+
+edge_path:
+  - gateway-edge
+  - payments-api
+  - [ledger-service, kyc-service, fx-rates-service]
+
+controllers:                # self_heal is set per scenario at runtime; default false
+  - { name: argocd, kind: argo-cd, app: infra-mesh, path: infra/mesh, self_heal: false }
