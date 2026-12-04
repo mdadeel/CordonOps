@@ -106,8 +106,8 @@ pytest -q tests/architecture
 
 ```bash
 cd backend
-# Single instance (default port 8001)
-uvicorn cha_bagan.main:app --host 0.0.0.0 --port 8001 --reload
+# Single instance (default port 8001, loading root .env for Turso/LLM keys)
+uvicorn cha_bagan.main:app --env-file ../.env --host 0.0.0.0 --port 8001 --reload
 ```
 
 ### Background Worker (`worker/loop.py`)
