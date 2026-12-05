@@ -261,16 +261,16 @@ export function Scorecard() {
                       <span className="text-[#64748B]">{c.title}</span>
                     </Td>
                     <Td align="right" className="font-mono">
-                      {c.expected_burn === null ? '—' : fmtBurn(c.expected_burn)}
+                      {c.expected_burn == null ? '—' : fmtBurn(c.expected_burn)}
                     </Td>
                     <Td align="right" className="font-mono">
-                      {fmtBurn(c.actual_burn)}
+                      {c.actual_burn == null ? '—' : fmtBurn(c.actual_burn)}
                     </Td>
                     <Td align="right" className="font-mono">
-                      {c.expected_error_rate === null ? '—' : fmtPct(c.expected_error_rate, 2)}
+                      {c.expected_error_rate == null ? '—' : fmtPct(c.expected_error_rate, 2)}
                     </Td>
                     <Td align="right" className="font-mono">
-                      {fmtPct(c.actual_error_rate, 2)}
+                      {c.actual_error_rate == null ? '—' : fmtPct(c.actual_error_rate, 2)}
                     </Td>
                     <Td className="font-mono text-xs text-[#64748B]">{fmtInt(exclCount)}</Td>
                     <Td>

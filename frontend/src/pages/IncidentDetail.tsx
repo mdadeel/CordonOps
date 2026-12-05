@@ -1,4 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { ArrowDown, Check } from 'lucide-react'
 import { useState } from 'react'
 import {
   ApiError,
@@ -15,6 +16,7 @@ import { useApprovals, useAuditLogs, useIncident, useSample } from '../api/queri
 import { useActiveRole } from '../lib/role'
 import {
   Badge,
+  Breadcrumbs,
   Button,
   ChainOutcomeBadge,
   DataTable,
@@ -30,7 +32,6 @@ import {
   StatusBadge,
   Td,
   Th,
-  PageHeader,
 } from '../components/ui'
 import { fmtBurn, fmtInt, fmtLocal, fmtPct, fmtUtc } from '../lib/format'
 import { EVIDENCE_KIND_LABEL, guardLabel, modeLabel } from '../lib/labels'
@@ -486,7 +487,7 @@ function IncidentDetailBody({ id }: { id: string }) {
   const isExecuted = Boolean(incident.remediationResult) || incident.status === 'VERIFYING' || isResolved
   const isVerified = Boolean(incident.verified?.cause_reverted && incident.verified?.symptom_cleared)
   const canExecute =
-    !isResolved && !approvalBlock && !isReadOnlyAutonomy && (Boolean(incident.approvalGranted) || autonomyLevel === 'L3')
+    !isResolved && !approvalBlock && !isReadOnlyAutonomy && Boolean(incident.approvalGranted)
   const canVerify = !isResolved && isExecuted
   const canClose = !isResolved && isExecuted && isVerified
   const currentStep = isResolved
@@ -495,63 +496,102 @@ function IncidentDetailBody({ id }: { id: string }) {
       ? 'close'
       : isExecuted
         ? 'verify'
-        : incident.approvalGranted || autonomyLevel === 'L3'
+        : incident.approvalGranted
           ? 'execute'
           : 'approve'
+  const workflow = [
+    { id: 'approve', label: 'Approve', done: Boolean(incident.approvalGranted) },
+    { id: 'execute', label: 'Execute', done: Boolean(incident.remediationResult) || incident.status === 'VERIFYING' },
+    { id: 'verify', label: 'Verify', done: isVerified },
+    { id: 'close', label: 'Close', done: isResolved },
+  ]
+  const telemetry = Object.entries(incident.telemetrySources ?? {})
+  const workflowBlocked = !isResolved && !isExecuted && (Boolean(approvalBlock) || isReadOnlyAutonomy)
+  const responseTitle = isResolved ? 'Incident resolved'
+    : workflowBlocked ? 'Remediation blocked'
+      : { approve: 'Approval needed', execute: 'Ready to execute', verify: 'Verify recovery', close: 'Ready to close', pir: 'Incident resolved' }[currentStep]
 
   return (
     <div className="space-y-4">
-      <PageHeader
-        breadcrumbs={[
-          { label: 'Incidents', href: '/incidents' },
-          { label: incident.id },
-        ]}
-        title={
-          <span className="inline-flex flex-wrap items-center gap-2.5">
-            <span className="font-mono">{incident.id}</span>
-            <SeverityIndicator severity={incident.severity} />
-            <StatusBadge status={incident.status} />
-            {indicator.page && <Badge tone="red">Paged</Badge>}
-          </span>
-        }
-        subtitle={incident.title}
-        actions={
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs text-[#64748B]" title={fmtUtc(incident.detectedAt)}>
-              Detected {fmtLocal(incident.detectedAt)} · scenario <span className="font-mono">{incident.scenario}</span>
-            </span>
-            <div className="lg:hidden">
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => document.getElementById('action')?.scrollIntoView()}
-              >
-                Jump to Remediation
-              </Button>
+      <Breadcrumbs items={[{ label: 'Incidents', href: '/incidents' }, { label: incident.id }]} />
+      <section id="summary" aria-labelledby="incident-title" className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+        <div className="grid md:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
+          <header className="border-b border-slate-200 px-5 py-4 sm:py-6 md:border-r md:border-b-0 lg:px-7">
+            <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-medium text-slate-600">
+              <span className="font-mono">{incident.id}</span>
+              {incident.scenario && <span>Scenario {incident.scenario}</span>}
+              <time dateTime={incident.detectedAt} title={fmtUtc(incident.detectedAt)}>Detected {fmtLocal(incident.detectedAt)}</time>
+            </p>
+            <h1 id="incident-title" className="mt-3 text-3xl font-semibold tracking-tight text-slate-950 lg:text-4xl">
+              {incident.title}
+            </h1>
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <SeverityIndicator severity={incident.severity} />
+              <StatusBadge status={incident.status} />
+              {indicator.page && <Badge tone="red">Paged</Badge>}
             </div>
+            <p className="mt-4 max-w-xl text-sm leading-relaxed text-slate-700">{incident.sevReason}</p>
+          </header>
+
+          <div className="bg-slate-950 px-5 py-4 text-white sm:py-6 lg:px-7">
+            <p className="text-xs font-semibold tracking-wide text-slate-300">Incident response</p>
+            <h2 className="mt-1 text-xl font-semibold tracking-tight">{responseTitle}</h2>
+            <p className="mt-1.5 text-sm leading-relaxed text-slate-300">
+              {workflowBlocked && approvalBlock
+                ? `${approvalBlock.message}${retryAt ? ` Retry after ${fmtLocal(retryAt)}.` : ''}`
+                : workflowBlocked && isReadOnlyAutonomy
+                  ? 'Autonomy is set to observe only (L0). Change the autonomy level before executing remediation.'
+                  : nextStep(incident, chain, retryAt)}
+            </p>
+            <ol aria-label="Remediation progress" className="mt-4 grid grid-cols-2 gap-x-3 gap-y-3 border-t border-slate-700 pt-4 min-[360px]:grid-cols-4">
+              {workflow.map(({ id: step, label, done }, index) => {
+                const active = step === currentStep
+                const status = done ? 'Done' : active ? workflowBlocked ? 'Blocked' : 'Current' : isResolved ? 'Not needed' : 'Pending'
+                return (
+                  <li key={step} aria-current={active ? 'step' : undefined}>
+                    <span className="flex items-center gap-1.5 text-sm font-medium">
+                      {done ? <Check aria-hidden="true" className="size-4 shrink-0 text-emerald-300" /> : (
+                        <span aria-hidden="true" className={active ? 'text-sky-300' : 'text-slate-400'}>{index + 1}</span>
+                      )}
+                      {label}
+                    </span>
+                    <span className="mt-0.5 block text-xs text-slate-300">{status}</span>
+                  </li>
+                )
+              })}
+            </ol>
+            <button
+              type="button"
+              className="mt-4 inline-flex min-h-11 items-center gap-2 rounded-md bg-white px-3 text-sm font-semibold text-slate-950 hover:bg-sky-100 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-sky-300"
+              onClick={() => {
+                document.getElementById('action')?.scrollIntoView()
+                document.getElementById('remediation-controls')?.focus({ preventScroll: true })
+              }}
+            >
+              {isResolved ? 'View incident review' : 'Open remediation controls'}
+              <ArrowDown aria-hidden="true" className="size-4" />
+            </button>
           </div>
-        }
-      />
+        </div>
+        {telemetry.length > 0 && (
+          <details className="border-t border-slate-200 px-5 lg:px-7">
+            <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium text-slate-700">
+              Telemetry sources <span className="font-normal text-slate-600">· {[...new Set(telemetry.map(([, mode]) => mode))].join(' / ')}</span>
+            </summary>
+            <dl className="grid gap-x-6 gap-y-2 pb-4 text-sm sm:grid-cols-2 lg:grid-cols-3">
+              {telemetry.map(([source, mode]) => (
+                <div key={source} className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2">
+                  <dt className="text-slate-700">{source.replaceAll('_', ' ')}</dt>
+                  <dd><Badge tone={mode === 'live' ? 'green' : 'neutral'}>{mode}</Badge></dd>
+                </div>
+              ))}
+            </dl>
+          </details>
+        )}
+      </section>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <div className="space-y-4 lg:col-span-2">
-          <Panel id="summary" title="Summary" description="What was measured and why it has this severity.">
-            <p className="text-sm text-slate-800">{incident.sevReason}</p>
-            <p className="mt-3 text-sm text-slate-600">
-              <span className="font-medium text-slate-800">Next step: </span>
-              {nextStep(incident, chain, retryAt)}
-            </p>
-            {incident.telemetrySources && Object.keys(incident.telemetrySources).length > 0 && (
-              <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-3 text-xs text-slate-600">
-                <span className="font-medium text-slate-700">Telemetry sources:</span>
-                {Object.entries(incident.telemetrySources).map(([src, mode]) => (
-                  <Badge key={src} tone={mode === 'live' ? 'green' : 'neutral'}>
-                    {src}: {mode}
-                  </Badge>
-                ))}
-              </div>
-            )}
-          </Panel>
 
           <Panel id="indicator" title="Indicator" description="User-visible rate after exclusions, measured at the edge.">
             <dl className="grid grid-cols-2 gap-3 md:grid-cols-4">
@@ -1021,8 +1061,8 @@ function IncidentDetailBody({ id }: { id: string }) {
             </div>
           </Panel>
 
-          <Panel id="action" title="Remediation & Verification" description="Human-approved execution, idempotency, and two-stage verify.">
-            <div className="space-y-3">
+          <Panel id="action" title="Remediation & Verification" description="Approve a change, execute it, then check the recovery evidence." className="scroll-mt-32">
+            <div id="remediation-controls" role="group" aria-labelledby="action-title" tabIndex={-1} className="space-y-3">
               <label className="block text-xs">
                 <span className="font-medium text-slate-700">Autonomy level</span>
                 <select
@@ -1037,23 +1077,6 @@ function IncidentDetailBody({ id }: { id: string }) {
                   <option value="L3">L3 · Act within guardrails</option>
                 </select>
               </label>
-              <div className="flex flex-wrap items-center gap-1 text-[11px]">
-                <Badge tone={incident.approvalGranted ? 'green' : currentStep === 'approve' ? 'blue' : 'neutral'}>
-                  1. Approve
-                </Badge>
-                <span className="text-[#94A3B8]">→</span>
-                <Badge tone={isExecuted ? 'green' : currentStep === 'execute' ? 'blue' : 'neutral'}>
-                  2. Execute
-                </Badge>
-                <span className="text-[#94A3B8]">→</span>
-                <Badge tone={isVerified ? 'green' : currentStep === 'verify' ? 'blue' : 'neutral'}>
-                  3. Verify
-                </Badge>
-                <span className="text-[#94A3B8]">→</span>
-                <Badge tone={isResolved ? 'green' : currentStep === 'close' ? 'blue' : 'neutral'}>
-                  4. Close
-                </Badge>
-              </div>
               {isReadOnlyAutonomy && !isResolved && (
                 <div role="status" className="rounded border border-amber-300 bg-amber-50 p-2.5 text-xs text-amber-950">
                   Autonomy is set to <span className="font-mono font-semibold">L0</span> (observe only). Switch to <span className="font-mono">L1–L3</span> to execute remediation.
@@ -1137,7 +1160,7 @@ function IncidentDetailBody({ id }: { id: string }) {
                       ? 'Incident already resolved'
                       : isReadOnlyAutonomy
                         ? `Autonomy ${autonomyLevel} cannot execute`
-                        : !incident.approvalGranted && autonomyLevel !== 'L3'
+                        : !incident.approvalGranted
                           ? 'Approve remediation first'
                           : undefined
                   }

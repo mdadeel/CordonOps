@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { fmtLocal, fmtOptionalLocal, fmtUtc } from './format'
+import { fmtBurn, fmtLocal, fmtOptionalLocal, fmtPct, fmtUtc } from './format'
 
 describe('format date helpers', () => {
   it('formats valid ISO timestamps in Asia/Dhaka and UTC', () => {
@@ -16,5 +16,16 @@ describe('format date helpers', () => {
     expect(fmtUtc('invalid-iso')).toBe('—')
     expect(fmtOptionalLocal(null)).toBe('—')
     expect(fmtOptionalLocal('bad')).toBe('—')
+  })
+})
+
+describe('format numeric helpers', () => {
+  it('returns "—" for nullish or non-finite values without throwing', () => {
+    expect(fmtBurn(142)).toBe('142x')
+    expect(fmtBurn(0.4)).toBe('0.4x')
+    expect(fmtBurn(null as unknown as number)).toBe('—')
+    expect(fmtBurn(Number.NaN)).toBe('—')
+    expect(fmtPct(0.142, 1)).toBe('14.2%')
+    expect(fmtPct(null as unknown as number, 2)).toBe('—')
   })
 })

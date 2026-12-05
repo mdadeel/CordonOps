@@ -5,7 +5,7 @@ import { useAuditLogs, useKillSwitch, useNotifications, useReadyStatus, useReaso
 import { fmtLocal, fmtPct, fmtUtc } from '../lib/format'
 import { ActiveRoleContext, type ActiveRole } from '../lib/role'
 import { navigate } from '../lib/route'
-import type { NotificationItem, ReadyStatus } from '../types'
+import type { NotificationItem } from '../types'
 import { Badge, Button, ConfirmationDialog, Td, Th } from './ui'
 
 type NavKey = 'incidents' | 'approvals' | 'budget' | 'scorecard'
@@ -253,7 +253,7 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
         title: sampleErrObj instanceof Error ? sampleErrObj.message : 'Backend request failed',
       }
     : isLive
-      ? { tone: 'green' as const, label: 'Live', title: 'SQLite WAL · Live' }
+      ? { tone: 'green' as const, label: 'API online', title: 'Connected to the backend; incident telemetry may be fixture data.' }
       : sample?.source === 'sample'
         ? { tone: 'amber' as const, label: 'Offline', title: 'Offline fallback' }
         : { tone: 'neutral' as const, label: 'Connecting', title: 'Checking backend status' }
@@ -372,7 +372,7 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
                   <Badge tone={statusBadge.tone}>{statusBadge.label}</Badge>
                 </span>
                 {ready?.adapters && (() => {
-                  const dbStatus = (ready as ReadyStatus & { db?: string }).db
+                  const dbStatus = ready.db ? `${ready.db.backend}${ready.db.ok ? '' : ' unavailable'}` : null
                   const adapterSummary = Object.entries(ready.adapters)
                     .map(([k, v]) => `${k}: ${k === 'reasoning' ? mode : v}`)
                     .join(', ')

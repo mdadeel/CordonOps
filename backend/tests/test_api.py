@@ -25,6 +25,28 @@ def client(tmp_path: Path) -> TestClient:
     return TestClient(app)
 
 
+def test_scenario_load_validates_body_before_changing_state(client: TestClient) -> None:
+    path = "/api/scenarios/A/load"
+    payload = {"actor": "operator"}
+    actor_header = {"X-Actor": "operator"}
+
+    invalid = client.post(
+        path,
+        content=json.dumps(payload),
+        headers={**actor_header, "Content-Type": "text/plain"},
+    )
+    assert invalid.status_code == 422
+    error = invalid.json()["detail"][0]
+    assert error["loc"] == ["body"]
+    assert error["type"] == "model_attributes_type"
+    assert client.get("/api/scenarios").json()["active_scenario"] is None
+
+    loaded = client.post(path, json=payload, headers=actor_header)
+    assert loaded.status_code == 200
+    assert loaded.json()["incident"]["status"] == "AWAITING_APPROVAL"
+    assert client.get("/api/scenarios").json()["active_scenario"] == "A"
+
+
 def test_scenario_a_full_lifecycle_and_409_guards(client: TestClient) -> None:
     # 1. Load Scenario A
     res = client.post("/api/scenarios/A/load")

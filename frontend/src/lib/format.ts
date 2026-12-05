@@ -7,11 +7,13 @@ export function fmtInt(value: number): string {
 
 /** Burn multiple: one decimal below 10x, whole number above. 142 -> "142x", 0.4 -> "0.4x". */
 export function fmtBurn(value: number): string {
+  if (value == null || !Number.isFinite(value)) return '—'
   return value >= 10 ? `${Math.round(value)}x` : `${value.toFixed(1)}x`
 }
 
 /** Ratio as a percentage with the given number of decimals. 0.142 -> "14.2%". */
 export function fmtPct(value: number, digits = 1): string {
+  if (value == null || !Number.isFinite(value)) return '—'
   return `${(value * 100).toFixed(digits)}%`
 }
 

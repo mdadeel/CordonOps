@@ -56,9 +56,9 @@ export interface AcceptanceCase {
   id: string
   title: string
   expected_burn: number | null
-  actual_burn: number
+  actual_burn: number | null
   expected_error_rate: number | null
-  actual_error_rate: number
+  actual_error_rate: number | null
   excluded: Record<string, number>
   passed: boolean
 }
@@ -239,6 +239,7 @@ export interface ScenarioInfo {
 
 export interface ReadyStatus {
   status: string
+  db?: { ok: boolean; backend: string }
   adapters: Record<string, string>
 }
 
