@@ -33,8 +33,8 @@ export const useKillSwitch = () => useQuery({ queryKey: ['kill-switch'], queryFn
 export const useReasoningAdapter = () =>
   useQuery({ queryKey: ['reasoning-adapter'], queryFn: getReasoningAdapter })
 
-export const useAuditLogs = (limit = 100) =>
-  useQuery({ queryKey: ['audit-logs', limit], queryFn: () => getAuditLogs(limit) })
+export const useAuditLogs = (limit = 100, incidentId?: string) =>
+  useQuery({ queryKey: ['audit-logs', limit, incidentId], queryFn: () => getAuditLogs(limit, incidentId) })
 
 export const useAcceptance = () => useQuery({ queryKey: ['acceptance'], queryFn: getAcceptance })
 

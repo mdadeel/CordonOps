@@ -218,7 +218,13 @@ def test_acceptance_and_scorecard_cover_all_18_scenarios(tmp_path: Path) -> None
 
     acc = client.get("/api/acceptance").json()
     assert acc["total"] == 18
-    assert acc["passed"] == 18
+    by_id = {case["id"]: case for case in acc["cases"]}
+    assert by_id["A"]["check_scope"] == "sli" and by_id["A"]["passed"]
+    assert by_id["R"]["check_scope"] == "guardrails" and by_id["R"]["passed"]
+    for scenario in "FGH":
+        assert by_id[scenario]["check_scope"] == "not_evaluated"
+        assert by_id[scenario]["passed"] is False
+    assert 0 < acc["passed"] <= acc["evaluated"] < acc["total"]
 
     sc = client.get("/api/scorecard").json()
     assert sc["total"] == 18

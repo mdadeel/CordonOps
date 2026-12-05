@@ -7,9 +7,9 @@ import os
 import uuid
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel
 
 from cha_bagan.adapters.clock import SystemClock
@@ -21,7 +21,7 @@ from cha_bagan.api.routes import router as api_router
 from cha_bagan.core.domain import HistoryEvent
 from cha_bagan.core.lifecycle.state import Status
 from cha_bagan.obs.telemetry import SELF_TELEMETRY
-from cha_bagan.worker.loop import build_reasoning_adapter, process_one_job
+from cha_bagan.worker.loop import process_one_job
 
 app = FastAPI(
     title="Cha-Bagan Ops AI",
@@ -81,6 +81,28 @@ def get_adapter_config() -> dict[str, str]:
     }
 
 
+@app.exception_handler(service.TelemetryConfigurationError)
+async def invalid_telemetry_configuration(
+    _request: Request, exc: service.TelemetryConfigurationError,
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=503,
+        content={
+            "code": "TELEMETRY_CONFIGURATION_INVALID",
+            "message": str(exc),
+            "details": {"invalid_ports": exc.invalid_ports},
+        },
+    )
+
+
+@app.exception_handler(service.ScenarioFixtureError)
+async def invalid_scenario_fixture(_request: Request, exc: service.ScenarioFixtureError) -> JSONResponse:
+    return JSONResponse(
+        status_code=503,
+        content={"code": "SCENARIO_FIXTURE_INVALID", "message": str(exc), "details": {"scenario_id": exc.scenario_id}},
+    )
+
+
 @app.get("/metrics", response_class=PlainTextResponse)
 def prometheus_metrics() -> PlainTextResponse:
     """Expose bounded platform metrics for the optional local OTel Collector scrape."""
@@ -114,7 +136,7 @@ def ready() -> dict[str, object]:
         "db": db,
         "adapters": get_adapter_config(),
         "telemetry": telemetry,
-        "analysis_available": telemetry["status"] != "degraded",
+        "analysis_available": telemetry["status"] in {"fixture", "ready"},
     }
 
 
@@ -194,13 +216,12 @@ def investigate_incident(incident_id: str) -> dict[str, object]:
     inc = store.get_incident(incident_id)
     if inc is None:
         raise HTTPException(status_code=404, detail="Incident not found")
-    process_one_job(store)
-    reasoning = build_reasoning_adapter(store)
-    narrative = reasoning.narrate({"incident_id": incident_id, "service": inc["service"]})
-    payload = dict(inc["payload"])  # type: ignore[arg-type]
-    payload["narrative"] = narrative
-    store.save_incident(incident_id, str(inc["scenario_id"]), str(inc["service"]), Status.ATTRIBUTING.value, payload)
-    return {"incident_id": incident_id, "status": Status.ATTRIBUTING.value, "narrative": narrative}
+    if inc["status"] == Status.DETECTED.value and process_one_job(store, incident_id=incident_id):
+        inc = store.get_incident(incident_id) or inc
+    payload = inc["payload"]
+    if inc["status"] != Status.ATTRIBUTING.value or not isinstance(payload, dict) or "narrative" not in payload:
+        raise HTTPException(status_code=409, detail="No completed investigation is available for this incident.")
+    return {"incident_id": incident_id, "status": inc["status"], "narrative": payload["narrative"]}
 
 
 @app.post("/incidents/{incident_id}/approve")

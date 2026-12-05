@@ -56,15 +56,17 @@ export function Budget() {
   const [calcCanaryExcluded, setCalcCanaryExcluded] = useState<number>(20)
   const [calcRatelimitExcluded, setCalcRatelimitExcluded] = useState<number>(30)
   const [calcRetryExcluded, setCalcRetryExcluded] = useState<number>(10)
-  const [obsReport, setObsReport] = useState<ObservationsReport | null>(null)
-  const [obsPending, setObsPending] = useState<boolean>(false)
-  const [obsError, setObsError] = useState<string | null>(null)
+  const [calcRevision, setCalcRevision] = useState(0)
+  const requestKey = JSON.stringify([calcService, calcTotalRequests, calcRawFailures, calcCanaryExcluded, calcRatelimitExcluded, calcRetryExcluded, calcRevision])
+  const [result, setResult] = useState<{ key: string; report?: ObservationsReport; error?: string } | null>(null)
+  const currentResult = result?.key === requestKey ? result : null
+  const obsReport = currentResult?.report
+  const obsError = currentResult?.error
+  const obsPending = currentResult === null
 
   useEffect(() => {
     let cancelled = false
     const timer = setTimeout(() => {
-      setObsPending(true)
-      setObsError(null)
       getObservations({
         service_name: calcService.trim() || undefined,
         total_requests: calcTotalRequests,
@@ -73,29 +75,13 @@ export function Budget() {
         ratelimit_excluded: calcRatelimitExcluded,
         retry_excluded: calcRetryExcluded,
       })
-        .then((report) => {
-          if (!cancelled) setObsReport(report)
-        })
+        .then((report) => { if (!cancelled) setResult({ key: requestKey, report }) })
         .catch((err) => {
-          if (!cancelled) setObsError(err instanceof Error ? err.message : String(err))
-        })
-        .finally(() => {
-          if (!cancelled) setObsPending(false)
+          if (!cancelled) setResult({ key: requestKey, error: err instanceof Error ? err.message : String(err) })
         })
     }, 150)
-
-    return () => {
-      cancelled = true
-      clearTimeout(timer)
-    }
-  }, [
-    calcService,
-    calcTotalRequests,
-    calcRawFailures,
-    calcCanaryExcluded,
-    calcRatelimitExcluded,
-    calcRetryExcluded,
-  ])
+    return () => { cancelled = true; clearTimeout(timer) }
+  }, [requestKey, calcService, calcTotalRequests, calcRawFailures, calcCanaryExcluded, calcRatelimitExcluded, calcRetryExcluded])
 
   if (isPending) return <LoadingState>Loading error budget…</LoadingState>
   if (isError) {
@@ -158,25 +144,7 @@ export function Budget() {
     new Set([...sloServiceEntries.map(([id]) => id), ...services.map((s) => s.id)]),
   )
 
-  const handleRecalculateObservations = async () => {
-    setObsPending(true)
-    setObsError(null)
-    try {
-      const report = await getObservations({
-        service_name: calcService.trim() || undefined,
-        total_requests: calcTotalRequests,
-        raw_failures: calcRawFailures,
-        canary_excluded: calcCanaryExcluded,
-        ratelimit_excluded: calcRatelimitExcluded,
-        retry_excluded: calcRetryExcluded,
-      })
-      setObsReport(report)
-    } catch (err) {
-      setObsError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setObsPending(false)
-    }
-  }
+  const handleRecalculateObservations = () => setCalcRevision((previous) => previous + 1)
 
   return (
     <div className="space-y-4">

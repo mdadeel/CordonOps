@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
-import { loadScenario } from '../api/client'
-import { useAcceptance, useCalibration, useObsHealth } from '../api/queries'
+import { replayScenario } from '../api/client'
+import { useAcceptance, useCalibration, useObsHealth, useScenarios } from '../api/queries'
 import {
   Badge,
   Button,
@@ -18,9 +18,12 @@ import {
 } from '../components/ui'
 import { fmtBurn, fmtInt, fmtLocal, fmtPct } from '../lib/format'
 import { navigate } from '../lib/route'
+import { useActiveRole } from '../lib/role'
 
 export function Scorecard() {
   const qc = useQueryClient()
+  const { role } = useActiveRole()
+  const { data: scenarios, isError: catalogError } = useScenarios()
   const { data, isPending, isError, error, refetch } = useAcceptance()
   const { data: obs, isPending: obsPending, isError: obsError, error: obsErrObj, refetch: refetchObs } = useObsHealth()
   const {
@@ -33,7 +36,12 @@ export function Scorecard() {
   const [inspectError, setInspectError] = useState<string | null>(null)
 
   const loadMut = useMutation({
-    mutationFn: (sid: string) => loadScenario(sid),
+    mutationFn: (sid: string) => replayScenario(sid, role),
+    onSettled: (_incident, _error, scenarioId) => {
+      if (scenarioId !== 'R') return
+      void qc.invalidateQueries({ queryKey: ['reasoning-adapter'] })
+      void qc.invalidateQueries({ queryKey: ['ready'] })
+    },
     onSuccess: (inc) => {
       setInspectError(null)
       void qc.invalidateQueries({ queryKey: ['incident', inc.id] })
@@ -63,12 +71,17 @@ export function Scorecard() {
         }
         actions={
           data && (
-            <Badge tone={data.passed === data.total ? 'green' : 'amber'}>
-              {data.passed} / {data.total} passed
+            <Badge tone={data.total > 0 && data.passed === data.total && !data.missing_manifests?.length ? 'green' : 'amber'}>
+              {data.passed} / {data.evaluated ?? data.total} evaluated checks passed
             </Badge>
           )
         }
       />
+
+      <p className="text-sm text-muted">This scorecard checks fixture SLI arithmetic and model guardrails, not the full incident workflow.</p>
+      {data?.missing_manifests?.length ? (
+        <p role="alert" className="text-sm text-red-700">Acceptance coverage is incomplete: missing {data.missing_manifests.join(', ')}.</p>
+      ) : null}
 
       <Panel title="R14 Calibration Metrics" description="Attribution completeness (not accuracy), abstention discipline, and evidence presence across loaded incidents. Fixtures have no ground-truth labels.">
         {calPending && <LoadingState>Loading calibration metrics…</LoadingState>}
@@ -275,14 +288,17 @@ export function Scorecard() {
                     </Td>
                     <Td className="text-muted"><Mono className="text-xs">{fmtInt(exclCount)}</Mono></Td>
                     <Td>
-                      <Badge tone={c.passed ? 'green' : 'red'}>{c.passed ? 'PASS' : 'FAIL'}</Badge>
+                      <Badge tone={c.check_scope === 'not_evaluated' ? 'neutral' : c.passed ? 'green' : 'red'}>
+                        {c.check_scope === 'not_evaluated' ? 'Not evaluated' : `${c.check_scope === 'sli' ? 'SLI · ' : c.check_scope === 'guardrails' ? 'Guardrails · ' : ''}${c.passed ? 'PASS' : 'FAIL'}`}
+                      </Badge>
                     </Td>
                     <Td>
                       <Button
                         size="sm"
                         variant="secondary"
-                        disabled={loadMut.isPending}
-                        onClick={() => loadMut.mutate(c.id)}
+                        disabled={loadMut.isPending || role === 'viewer' || catalogError || !scenarios?.some((s) => s.id === (c.id === 'R' ? 'A' : c.id))}
+                        title={role === 'viewer' ? 'Observers cannot run scenarios' : c.id === 'R' ? 'Enable fault mode and replay Scenario A' : undefined}
+                        onClick={() => c.id === 'R' ? navigate('/incidents?scenario=R') : loadMut.mutate(c.id)}
                       >
                         {loadMut.isPending && loadMut.variables === c.id ? 'Loading…' : 'Inspect'}
                       </Button>

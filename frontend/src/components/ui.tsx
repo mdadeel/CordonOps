@@ -413,6 +413,7 @@ export function ConfirmationDialog({
   confirmLabel,
   cancelLabel = 'Cancel',
   confirmVariant = 'danger',
+  confirmDisabled = false,
   onConfirm,
   onCancel,
   onClose,
@@ -423,6 +424,7 @@ export function ConfirmationDialog({
   confirmLabel: string
   cancelLabel?: string
   confirmVariant?: 'primary' | 'secondary' | 'danger'
+  confirmDisabled?: boolean
   onConfirm: () => void
   onCancel: () => void
   onClose?: () => void
@@ -442,7 +444,7 @@ export function ConfirmationDialog({
           <Button size="sm" variant="secondary" onClick={onCancel}>
             {cancelLabel}
           </Button>
-          <Button size="sm" variant={confirmVariant} onClick={onConfirm}>
+          <Button size="sm" variant={confirmVariant} disabled={confirmDisabled} onClick={onConfirm}>
             {confirmLabel}
           </Button>
         </div>

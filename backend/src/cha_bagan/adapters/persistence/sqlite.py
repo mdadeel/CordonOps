@@ -424,15 +424,20 @@ class SqliteStore:
             )
         return job_id
 
-    def claim(self) -> dict[str, object] | None:
+    def claim(self, *, incident_id: str | None = None) -> dict[str, object] | None:
+        pending = "WHERE status = 'pending'"
+        target = ()
+        if incident_id is not None:
+            pending += " AND kind = 'investigate' AND json_extract(payload_json, '$.incident_id') = ?"
+            target = (incident_id,)
         if self._use_turso:
             with closing(self._connect()) as conn:
                 row = conn.execute(
                     "UPDATE jobs SET status = 'running', updated_at = ? "
-                    "WHERE id = (SELECT id FROM jobs WHERE status = 'pending' ORDER BY created_at ASC LIMIT 1) "
+                    f"WHERE id = (SELECT id FROM jobs {pending} ORDER BY created_at ASC LIMIT 1) "
                     "AND status = 'pending' "
                     "RETURNING id, kind, payload_json",
-                    (_now_iso(),),
+                    (_now_iso(), *target),
                 ).fetchone()
             if row is None:
                 return None
@@ -445,7 +450,8 @@ class SqliteStore:
         try:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
-                "SELECT id, kind, payload_json FROM jobs WHERE status = 'pending' ORDER BY created_at ASC LIMIT 1"
+                f"SELECT id, kind, payload_json FROM jobs {pending} ORDER BY created_at ASC LIMIT 1",
+                target,
             ).fetchone()
             if row is None:
                 conn.commit()
@@ -482,12 +488,14 @@ class SqliteStore:
                 (error, _now_iso(), job_id),
             )
 
-    def all_audit_events(self, limit: int = 100) -> list[dict[str, object]]:
+    def all_audit_events(self, limit: int = 100, *, incident_id: str | None = None) -> list[dict[str, object]]:
+        scope = "WHERE entity_id = ? " if incident_id is not None else ""
+        params = (incident_id, limit) if incident_id is not None else (limit,)
         with closing(self._connect()) as conn, conn:
             rows = conn.execute(
                 "SELECT id, entity_id, event_type, actor, timestamp, after_json, note "
-                "FROM audit_log ORDER BY seq DESC LIMIT ?",
-                (limit,),
+                f"FROM audit_log {scope}ORDER BY seq DESC LIMIT ?",
+                params,
             ).fetchall()
         return [
             {

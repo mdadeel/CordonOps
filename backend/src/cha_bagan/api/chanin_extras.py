@@ -76,6 +76,14 @@ def get_observations(
     service_name: str | None = None,
 ) -> dict[str, object]:
     """Compute filtered SLI metrics, exclusions, error budget remaining, and per-merchant health."""
+    exclusions = canary_excluded + ratelimit_excluded + retry_excluded
+    if min(total_requests, raw_failures, canary_excluded, ratelimit_excluded, retry_excluded, min_requests) < 0:
+        raise HTTPException(status_code=422, detail="Request, failure, exclusion and minimum traffic counts must be nonnegative.")
+    if raw_failures > total_requests:
+        raise HTTPException(status_code=422, detail="Raw failures cannot exceed total requests.")
+    if exclusions > raw_failures:
+        raise HTTPException(status_code=422, detail="Total exclusions cannot exceed raw failures.")
+
     objective = 0.999
     try:
         slo_cfg = load_slo(config_dir() / "slo.yaml")
@@ -90,28 +98,22 @@ def get_observations(
         pass
 
     error_budget = max(1e-9, 1.0 - objective)
-    user_visible_failures = max(0, raw_failures - canary_excluded - ratelimit_excluded - retry_excluded)
+    user_visible_failures = raw_failures - exclusions
     raw_rate = raw_failures / total_requests if total_requests > 0 else 0.0
     user_rate = user_visible_failures / total_requests if total_requests > 0 else 0.0
     burn_rate = user_rate / error_budget
 
     store = service.get_store()
     merchants_by_id: dict[str, dict[str, object]] = {}
-    store_consumed = 0.0
     for inc in service.list_ui_incidents(store):
         ind = inc.get("indicator")
         if not isinstance(ind, dict):
             continue
-        if inc.get("is_burning") and inc.get("status") != "RESOLVED":
-            uv_err = ind.get("user_visible_error_rate")
-            if isinstance(uv_err, (int, float)):
-                store_consumed = max(store_consumed, float(uv_err) / error_budget)
         for m in ind.get("merchant_slis") or []:
             if isinstance(m, dict) and m.get("merchant_id"):
                 merchants_by_id[str(m["merchant_id"])] = dict(m)
 
-    consumed_fraction = max(user_rate / error_budget, store_consumed) if raw_failures == 0 else (user_rate / error_budget)
-    error_budget_remaining = max(0.0, round(1.0 - consumed_fraction, 6))
+    error_budget_remaining = max(0.0, round(1.0 - burn_rate, 6))
     low_traffic_guarded = total_requests < min_requests
     return {
         "source": "synthetic_query_parameters",

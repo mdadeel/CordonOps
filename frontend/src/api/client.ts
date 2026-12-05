@@ -94,17 +94,15 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
     }
   }
   if (!res.ok) {
+    const detail = asRecord(parsed?.detail)
     const message =
       (typeof parsed?.message === 'string' && parsed.message) ||
+      (typeof detail.message === 'string' && detail.message) ||
       (typeof parsed?.detail === 'string' && parsed.detail) ||
       text.trim() ||
       `HTTP ${res.status}`
-    throw new ApiError(
-      res.status,
-      message,
-      typeof parsed?.code === 'string' ? parsed.code : undefined,
-      parsed?.details,
-    )
+    const code = parsed?.code ?? detail.code
+    throw new ApiError(res.status, message, typeof code === 'string' ? code : undefined, parsed?.details ?? detail.details)
   }
   if (text && parsed === null) {
     throw new ApiError(res.status, `Invalid JSON response (${res.status})`)
@@ -369,16 +367,18 @@ export async function getIncidents(): Promise<Incident[]> {
   return (await loadIncidentsWithSource()).incidents
 }
 
-export async function getIncident(id: string): Promise<Incident | undefined> {
+export async function getIncident(id: string): Promise<Incident | null> {
   try {
     const data = await requestJson<{ incident?: unknown }>(
       `/api/incidents/${encodeURIComponent(id)}`,
     )
-    return data.incident ? normalizeIncident(data.incident) : undefined
+    if (!data.incident) throw new ApiError(200, 'Incident response is missing its incident record.')
+    return normalizeIncident(data.incident)
   } catch (err) {
-    if (err instanceof ApiError && err.status === 404) return undefined
+    if (err instanceof ApiError && err.status === 404) return null
     if (isNetworkError(err)) {
-      return SAMPLE.incidents.find((incident) => incident.id === id)
+      const sample = SAMPLE.incidents.find((incident) => incident.id === id)
+      if (sample) return sample
     }
     throw err
   }
@@ -386,7 +386,9 @@ export async function getIncident(id: string): Promise<Incident | undefined> {
 
 function approvalsForIncidents(incidents: Incident[]): Approval[] {
   return incidents
-    .filter((inc) => inc.status === 'AWAITING_APPROVAL' || inc.chain?.outcome === 'refused')
+    .filter((inc) => inc.status !== 'RESOLVED' && (
+      inc.status === 'AWAITING_APPROVAL' || inc.chain?.outcome === 'refused' || inc.guardrailBlock?.blocked
+    ))
     .map((inc) => ({
       id: `APR-${inc.id}`,
       incidentId: inc.id,
@@ -446,6 +448,16 @@ export async function loadScenario(scenarioId: string, actor?: string): Promise<
     },
   )
   return normalizeIncident(data.incident)
+}
+
+export async function replayScenario(id: string, actor: string): Promise<Incident> {
+  if (id !== 'R') return loadScenario(id, actor)
+  await setReasoningAdapter('fault', actor)
+  try {
+    return await loadScenario('A', actor)
+  } catch (error) {
+    throw new Error(`Fault mode was enabled, but Scenario A could not load. ${error instanceof Error ? error.message : String(error)}`, { cause: error })
+  }
 }
 
 export async function resetDemo(actor?: string): Promise<{ status: string }> {
@@ -563,9 +575,9 @@ export async function setReasoningAdapter(
   })
 }
 
-export async function getAuditLogs(limit = 100): Promise<AuditLogEvent[]> {
+export async function getAuditLogs(limit = 100, incidentId?: string): Promise<AuditLogEvent[]> {
   const data = await requestJson<{ events?: AuditLogEvent[] }>(
-    `/api/audit-logs?limit=${encodeURIComponent(String(limit))}`,
+    `/api/audit-logs?limit=${limit}${incidentId ? `&incident_id=${encodeURIComponent(incidentId)}` : ''}`,
   )
   return data.events ?? []
 }

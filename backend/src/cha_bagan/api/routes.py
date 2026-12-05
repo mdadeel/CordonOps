@@ -209,8 +209,8 @@ def set_reasoning_adapter(
 
 
 @router.get("/audit-logs")
-def get_audit_logs(limit: int = 100) -> dict[str, Any]:
-    return {"events": service.get_store().all_audit_events(limit=limit)}
+def get_audit_logs(limit: int = 100, incident_id: str | None = None) -> dict[str, Any]:
+    return {"events": service.get_store().all_audit_events(limit=limit, incident_id=incident_id)}
 
 
 @router.get("/notifications")

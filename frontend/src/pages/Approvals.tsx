@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
-import { approveIncident } from '../api/client'
+import { ApiError, approveIncident } from '../api/client'
 import { useApprovals } from '../api/queries'
 import { useActiveRole } from '../lib/role'
 import {
@@ -24,13 +24,14 @@ function canApproveFromQueue(approval: Approval): boolean {
   return approval.chain.guard === null || approval.chain.guard === 'approval' || approval.chain.guard === 'autonomy_level'
 }
 
-function ApprovalDecision({ approval, pending, onApprove }: { approval: Approval; pending: boolean; onApprove: (id: string) => void }) {
+function ApprovalDecision({ approval, pending, disabled, onApprove }: { approval: Approval; pending: boolean; disabled: boolean; onApprove: (id: string) => void }) {
   const { incidentId, approvalGranted, retryAt } = approval
+  if (approval.guardrailBlock?.blocked) return <span>Review the guardrail block</span>
   if (approvalGranted && incidentId) {
     return <a className="inline-flex min-h-11 items-center font-semibold text-accent hover:underline" href={`#/incidents/${encodeURIComponent(incidentId)}`}>Open incident to execute</a>
   }
   if (canApproveFromQueue(approval) && incidentId) {
-    return <Button className="min-h-11" disabled={pending} onClick={() => onApprove(incidentId)}>{pending ? 'Approving…' : 'Approve'}</Button>
+    return <Button className="min-h-11" disabled={disabled} onClick={() => onApprove(incidentId)}>{pending ? 'Approving…' : 'Approve'}</Button>
   }
   if (retryAt) return <span title={fmtUtc(retryAt)}>Retry after {fmtOptionalLocal(retryAt)}</span>
   return <span>{approvalGranted ? 'No incident linked' : approval.synthetic ? 'Review the demo result' : 'Escalate to owner'}</span>
@@ -50,11 +51,12 @@ function ApprovalTarget({ approval }: { approval: Approval }) {
 
 function ApprovalReason({ approval }: { approval: Approval }) {
   const ready = canApproveFromQueue(approval)
+  const blocked = approval.guardrailBlock?.blocked
   return (
     <div className="space-y-1.5">
       <div className="flex flex-wrap gap-1.5">
-        <Badge tone={approval.approvalGranted ? 'green' : ready ? 'blue' : 'amber'}>
-          {approval.approvalGranted ? 'Approved' : ready ? 'Ready for decision' : approval.retryAt ? 'Held for retry' : 'Blocked'}
+        <Badge tone={approval.approvalGranted && !blocked ? 'green' : ready ? 'blue' : 'amber'}>
+          {blocked ? 'Blocked' : approval.approvalGranted ? 'Approved' : ready ? 'Ready for decision' : approval.retryAt ? 'Held for retry' : 'Blocked'}
         </Badge>
         {approval.synthetic && <Badge tone="neutral">Synthetic scenario</Badge>}
       </div>
@@ -79,15 +81,23 @@ export function Approvals() {
   const { data, isPending, isError, error, refetch } = useApprovals()
   const [actionError, setActionError] = useState<string | null>(null)
   const [approvedIncidentId, setApprovedIncidentId] = useState<string | null>(null)
+  const approveOpenerRef = useRef<Element | null>(null)
   const successLinkRef = useRef<HTMLAnchorElement>(null)
   const queueHeadingRef = useRef<HTMLHeadingElement>(null)
 
   useEffect(() => {
-    if (approvedIncidentId) successLinkRef.current?.focus()
+    if (approvedIncidentId && (document.activeElement === document.body || document.activeElement === approveOpenerRef.current)) {
+      successLinkRef.current?.focus()
+    }
   }, [approvedIncidentId])
 
   const approveMut = useMutation({
     mutationFn: (incidentId: string) => approveIncident(incidentId, role),
+    onMutate: () => {
+      approveOpenerRef.current = document.activeElement
+      setActionError(null)
+      setApprovedIncidentId(null)
+    },
     onSuccess: (_data, incidentId) => {
       setActionError(null)
       setApprovedIncidentId(incidentId)
@@ -97,8 +107,15 @@ export function Approvals() {
       void qc.invalidateQueries({ queryKey: ['incident', incidentId] })
       void qc.invalidateQueries({ queryKey: ['audit-logs'] })
     },
-    onError: (err) => {
-      setActionError(err instanceof Error ? err.message : String(err))
+    onError: (err, incidentId) => {
+      setActionError(err instanceof ApiError && err.code ? `${err.code}: ${err.message}` : err instanceof Error ? err.message : String(err))
+      if (err instanceof ApiError && (err.status === 404 || err.status === 409)) {
+        void qc.invalidateQueries({ queryKey: ['incident', incidentId] })
+        void qc.invalidateQueries({ queryKey: ['incidents'] })
+        void qc.invalidateQueries({ queryKey: ['approvals'] })
+        void qc.invalidateQueries({ queryKey: ['sample'] })
+        void qc.invalidateQueries({ queryKey: ['audit-logs'] })
+      }
     },
   })
 
@@ -109,6 +126,7 @@ export function Approvals() {
         subtitle="Review the proposed change, why it is waiting, and what you can do next."
       />
 
+      {role === 'viewer' && <p className="text-sm text-muted">Observers can review decisions but cannot approve changes.</p>}
       {actionError && (
         <div role="alert" className="rounded-md border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-900">
           Approval failed: {actionError}
@@ -165,7 +183,7 @@ export function Approvals() {
                 <ApprovalTarget approval={approval} />
                 <ApprovalReason approval={approval} />
                 <div className="border-t border-border pt-2 text-sm text-ink/80">
-                  <ApprovalDecision approval={approval} pending={approveMut.isPending && approveMut.variables === approval.incidentId} onApprove={approveMut.mutate} />
+                  <ApprovalDecision approval={approval} pending={approveMut.isPending && approveMut.variables === approval.incidentId} disabled={approveMut.isPending || role === 'viewer'} onApprove={approveMut.mutate} />
                 </div>
               </li>
             ))}
@@ -185,7 +203,7 @@ export function Approvals() {
                 <tr key={approval.id} className="hover:bg-secondary focus-within:bg-secondary">
                   <Td className="w-1/3 align-top"><ApprovalTarget approval={approval} /></Td>
                   <Td className="align-top"><ApprovalReason approval={approval} /></Td>
-                  <Td className="align-top"><ApprovalDecision approval={approval} pending={approveMut.isPending && approveMut.variables === approval.incidentId} onApprove={approveMut.mutate} /></Td>
+                  <Td className="align-top"><ApprovalDecision approval={approval} pending={approveMut.isPending && approveMut.variables === approval.incidentId} disabled={approveMut.isPending || role === 'viewer'} onApprove={approveMut.mutate} /></Td>
                 </tr>
               ))}
             </tbody>

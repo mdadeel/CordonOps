@@ -6,7 +6,7 @@ import { fmtLocal, fmtPct, fmtUtc } from '../lib/format'
 import { ActiveRoleContext, type ActiveRole } from '../lib/role'
 import { navigate } from '../lib/route'
 import type { NotificationItem } from '../types'
-import { Badge, Button, ConfirmationDialog, Mono, Td, Th } from './ui'
+import { Badge, Button, ConfirmationDialog, ErrorState, Mono, Td, Th } from './ui'
 
 type NavKey = 'incidents' | 'approvals' | 'budget' | 'scorecard'
 
@@ -183,18 +183,23 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
   const [role, setRole] = useState<ActiveRole>('operator')
   const [confirmKind, setConfirmKind] = useState<'reset' | 'kill' | null>(null)
   const [resetNotice, setResetNotice] = useState(false)
+  const [confirmKillActive, setConfirmKillActive] = useState<boolean | null>(null)
   const confirmDialogRef = useRef<HTMLDialogElement>(null)
   const confirmOpenerRef = useRef<HTMLElement | null>(null)
   const auditDialogRef = useRef<HTMLDialogElement>(null)
   const auditOpenerRef = useRef<HTMLElement | null>(null)
   const { data: sample, isError: sampleError, error: sampleErrObj } = useSample()
-  const { data: ks } = useKillSwitch()
+  const { data: ks, isError: ksError, isPending: ksPending, isFetching: ksFetching, refetch: refetchKs } = useKillSwitch()
+  const ksActive = !ksError && typeof ks?.active === 'boolean' ? ks.active : null
+  const killConfirmationValid = ksActive !== null && ksActive === confirmKillActive
   const { data: reasoning } = useReasoningAdapter()
   const { data: ready } = useReadyStatus()
   const { data: notifications } = useNotifications()
-  const { data: auditLogs, isPending: auditPending } = useAuditLogs(100)
+  const { data: auditLogs, isPending: auditPending, isError: auditError, error: auditFailure, refetch: refetchAudit } = useAuditLogs(100)
 
   const openConfirm = (kind: 'reset' | 'kill') => {
+    if (kind === 'kill' && ksActive === null) return
+    setConfirmKillActive(kind === 'kill' ? ksActive : null)
     confirmOpenerRef.current =
       document.activeElement instanceof HTMLElement ? document.activeElement : null
     setConfirmKind(kind)
@@ -218,7 +223,8 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
 
   const toggleKs = useMutation({
     mutationFn: (next: boolean) => setKillSwitch(next, role),
-    onSuccess: () => {
+    onSuccess: (state) => {
+      qc.setQueryData(['kill-switch'], state)
       void qc.invalidateQueries({ queryKey: ['kill-switch'] })
       void qc.invalidateQueries({ queryKey: ['incidents'] })
       void qc.invalidateQueries({ queryKey: ['approvals'] })
@@ -243,7 +249,6 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
     },
   })
 
-  const ksActive = Boolean(ks?.active)
   const mode = reasoning?.mode ?? 'rules'
   const isLive = sample?.source === 'live'
   const statusBadge = sampleError
@@ -393,6 +398,11 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
                     </span>
                   )
                 })()}
+                {ready?.analysis_available === false && (
+                  <span title={ready.telemetry?.reason ?? 'Telemetry analysis is unavailable.'}>
+                    <Badge tone="amber">Analysis unavailable</Badge>
+                  </span>
+                )}
                 {pendingApprovals > 0 && (
                   <a
                     href="#/approvals"
@@ -409,7 +419,7 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
                   onClick={openAudit}
                   className="whitespace-nowrap rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
                 >
-                  Audit ({(auditLogs ?? []).length})
+                  {auditError || auditPending ? 'Audit' : `Audit (${auditLogs?.length ?? 0})`}
                 </button>
                 <NotificationsMenu items={recentNotifs} />
                 <label className="flex items-center">
@@ -429,18 +439,23 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
                 </label>
                 <button
                   type="button"
-                  aria-pressed={ksActive}
+                  aria-pressed={ksActive ?? undefined}
                   title="Global kill switch"
                   onClick={() => openConfirm('kill')}
-                  disabled={toggleKs.isPending}
+                  disabled={ksActive === null || toggleKs.isPending}
                   className={`whitespace-nowrap rounded px-2 py-1 font-mono text-xs font-medium ${
                     ksActive
                       ? 'bg-red-600 text-white hover:bg-red-700'
                       : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
                   }`}
                 >
-                  Kill switch: {ksActive ? 'ACTIVE' : 'OFF'}
+                  Kill switch: {ksActive === null ? (ksPending ? 'Checking…' : 'Unavailable') : ksActive ? 'ACTIVE' : 'OFF'}
                 </button>
+                {ksActive === null && !ksPending && (
+                  <Button size="sm" variant="secondary" disabled={ksFetching} onClick={() => void refetchKs()}>
+                    Retry kill switch status
+                  </Button>
+                )}
               </div>
             </div>
           </header>
@@ -450,31 +465,34 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
             title={
               confirmKind === 'reset'
                 ? 'Reset demo state?'
-                : ksActive
+                : confirmKillActive
                   ? 'Disarm global kill switch?'
                   : 'Activate global kill switch?'
             }
             description={
               confirmKind === 'reset'
                 ? 'This clears all loaded incidents, audit logs, idempotency keys, and jobs in SQLite, and resets the kill switch to OFF.'
-                : ksActive
-                  ? 'Restores normal guardrail-gated remediation execution. You can re-arm at any time.'
-                  : 'Immediately blocks all automated and operator-approved remediations (returns 409 KILL_SWITCH_ACTIVE) until disarmed.'
+                : !killConfirmationValid
+                  ? 'The switch state changed or is unavailable. Cancel and check the status before trying again.'
+                  : confirmKillActive
+                    ? 'Restores normal guardrail-gated remediation execution. You can re-arm at any time.'
+                    : 'Immediately blocks all automated and operator-approved remediations (returns 409 KILL_SWITCH_ACTIVE) until disarmed.'
             }
             confirmLabel={
               confirmKind === 'reset'
                 ? 'Confirm reset'
-                : ksActive
+                : confirmKillActive
                   ? 'Disarm kill switch'
                   : 'Activate kill switch'
             }
-            confirmVariant={confirmKind === 'kill' && ksActive ? 'primary' : 'danger'}
+            confirmVariant={confirmKind === 'kill' && confirmKillActive ? 'primary' : 'danger'}
+            confirmDisabled={confirmKind === 'kill' && !killConfirmationValid}
             onCancel={closeConfirm}
             onConfirm={() => {
               if (confirmKind === 'reset') {
                 doReset.mutate()
-              } else if (confirmKind === 'kill') {
-                toggleKs.mutate(!ksActive)
+              } else if (confirmKind === 'kill' && killConfirmationValid) {
+                toggleKs.mutate(!confirmKillActive)
               }
               closeConfirm()
             }}
@@ -508,6 +526,8 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
             <div className="mt-3 max-h-[65vh] overflow-auto">
               {auditPending ? (
                 <p className="py-6 text-center text-xs text-muted">Loading audit events…</p>
+              ) : auditError ? (
+                <ErrorState title="Audit log unavailable" message={auditFailure?.message} onRetry={() => void refetchAudit()} />
               ) : !auditLogs || auditLogs.length === 0 ? (
                 <p className="py-6 text-center text-xs text-muted">No audit events recorded yet.</p>
               ) : (

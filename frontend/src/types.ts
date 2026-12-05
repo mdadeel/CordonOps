@@ -60,11 +60,14 @@ export interface AcceptanceCase {
   expected_error_rate: number | null
   actual_error_rate: number | null
   excluded: Record<string, number>
+  check_scope?: 'sli' | 'guardrails' | 'not_evaluated'
   passed: boolean
 }
 
 export interface AcceptanceReport {
   reading: string
+  evaluated?: number
+  missing_manifests?: string[]
   passed: number
   total: number
   cases: AcceptanceCase[]
@@ -241,6 +244,8 @@ export interface ScenarioInfo {
 export interface ReadyStatus {
   status: string
   db?: { ok: boolean; backend: string }
+  analysis_available?: boolean
+  telemetry?: { status: string; reason?: string }
   adapters: Record<string, string>
 }
 

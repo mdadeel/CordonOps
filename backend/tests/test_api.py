@@ -119,6 +119,20 @@ def test_scenario_a_full_lifecycle_and_409_guards(client: TestClient) -> None:
     assert r_close.status_code == 200
     assert r_close.json()["incident"]["status"] == "RESOLVED"
 
+    # A terminal incident's verification and audit evidence must remain unchanged.
+    audit_before = client.get("/api/audit-logs").json()
+    closed = client.get(f"/api/incidents/{inc_id}").json()["incident"]
+    refused = client.post(
+        f"/api/incidents/{inc_id}/verify",
+        json={"cause_reverted": False, "symptom_cleared": False},
+    )
+    assert refused.status_code == 409
+    assert refused.json()["code"] == "ILLEGAL_TRANSITION"
+    refused_approval = client.post(f"/api/incidents/{inc_id}/approve", json={})
+    assert refused_approval.status_code == 409
+    assert refused_approval.json()["code"] == "ILLEGAL_TRANSITION"
+    assert client.get(f"/api/incidents/{inc_id}").json()["incident"] == closed
+    assert client.get("/api/audit-logs").json() == audit_before
 
 def test_scenario_b_canary_excluded_no_burn(client: TestClient) -> None:
     res = client.post("/api/scenarios/B/load")
@@ -138,7 +152,7 @@ def test_kill_switch_blocks_execution(client: TestClient) -> None:
     assert r.json()["code"] == "KILL_SWITCH_ACTIVE"
 
 
-def test_fault_adapter_triggers_guardrail_block(client: TestClient) -> None:
+def test_fault_adapter_triggers_guardrail_block(client: TestClient, monkeypatch) -> None:
     client.post("/api/reasoning-adapter", json={"mode": "fault"})
     res = client.post("/api/scenarios/A/load")
     assert res.status_code == 200
@@ -147,6 +161,33 @@ def test_fault_adapter_triggers_guardrail_block(client: TestClient) -> None:
     assert inc["guardrail_block"]["blocked"] is True
     assert inc["status"] == "NEEDS_REVIEW"
 
+    path = f"/api/incidents/{inc['id']}"
+    refused = client.post(f"{path}/approve", json={})
+    assert refused.status_code == 409
+    assert refused.json()["code"] == "REASONING_GUARDRAIL_BLOCKED"
+    assert refused.json()["details"]["reason_code"] == "MALFORMED_JSON"
+    monkeypatch.setattr("cha_bagan.main.store", service.get_store())
+    legacy = client.post(f"/incidents/{inc['id']}/approve", json={})
+    assert legacy.status_code == 409
+    assert legacy.json()["detail"]["code"] == "REASONING_GUARDRAIL_BLOCKED"
+
+    # Isolate the reasoning gate from lifecycle and binding: an approved, otherwise
+    # executable incident must still refuse if it carries the persisted block.
+    assert client.post("/api/reasoning-adapter", json={"mode": "rules"}).status_code == 200
+    allowed = client.post("/api/scenarios/A/load").json()["incident"]
+    allowed_path = f"/api/incidents/{allowed['id']}"
+    assert client.post(f"{allowed_path}/approve", json={}).status_code == 200
+    store = service.get_store()
+    approved = service.get_ui_incident(allowed["id"], store)
+    assert approved is not None
+    approved["guardrail_block"] = inc["guardrail_block"]
+    service._save_incident_checked(store, allowed["id"], "payments-api", approved["status"], approved)
+    for endpoint in ("execute", "actions"):
+        result = client.post(f"{allowed_path}/{endpoint}", json={"idempotency_key": "blocked-key"})
+        assert result.status_code == 409
+        assert result.json()["code"] == "REASONING_GUARDRAIL_BLOCKED"
+    assert client.get(allowed_path).json()["incident"].get("remediation_result") is None
+    assert store.claim_idempotent("blocked-key")[0] == "claimed"
 
 def test_llm_faults_fixture_all_caught_by_guardrails() -> None:
     faults_path = Path(__file__).resolve().parents[2] / "fixtures" / "agentic" / "llm-faults.json"
@@ -211,7 +252,7 @@ def test_viewer_role_blocked_with_403_and_acceptance_scorecard(client: TestClien
     assert r_acc.status_code == 200
     body = r_acc.json()
     assert body["total"] >= 5
-    assert body["passed"] == body["total"]
+    assert 0 < body["passed"] <= body["evaluated"] <= body["total"]
 
 
 def test_burn_ladder_sev1_advanced_attribution_and_audit_note(client: TestClient) -> None:
@@ -716,6 +757,29 @@ def test_execution_rejects_approval_for_a_different_target(client: TestClient) -
     response = client.post(f"/api/incidents/{inc_id}/execute", json={"idempotency_key": "k-target-mismatch"})
     assert response.status_code == 409
     assert response.json()["code"] == "APPROVAL_BINDING_MISMATCH"
+
+
+@pytest.mark.parametrize("invalid_port", ["METRICS_ADAPTER", "LOGS_ADAPTER", "TRACES_ADAPTER"])
+def test_unsupported_telemetry_binding_reports_unavailable(client: TestClient, monkeypatch, invalid_port: str) -> None:
+    # Include a live port to prove invalid configuration takes precedence over probing.
+    monkeypatch.setenv("METRICS_ADAPTER", "live")
+    monkeypatch.setenv(invalid_port, "typo")
+
+    def unexpected_probe(*args, **kwargs):
+        pytest.fail("invalid telemetry configuration should not probe external services")
+
+    monkeypatch.setattr(service.httpx, "get", unexpected_probe)
+    ready = client.get("/ready")
+    assert ready.status_code == 200
+    assert ready.json()["analysis_available"] is False
+    assert ready.json()["telemetry"]["status"] == "invalid_configuration"
+    assert ready.json()["telemetry"]["invalid_ports"] == [invalid_port]
+    refused = client.post("/api/scenarios/A/load")
+    assert refused.status_code == 503
+    assert refused.json()["code"] == "TELEMETRY_CONFIGURATION_INVALID"
+    assert refused.json()["details"]["invalid_ports"] == [invalid_port]
+    assert client.get("/api/scenarios").json()["active_scenario"] is None
+    assert client.get("/api/incidents").json()["incidents"] == []
 
 
 def test_ready_keeps_read_paths_available_when_live_telemetry_is_degraded(

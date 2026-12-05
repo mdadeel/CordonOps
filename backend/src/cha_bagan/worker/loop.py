@@ -25,9 +25,9 @@ def build_reasoning_adapter(store: SqliteStore | None = None) -> Reasoning:
     return RulesReasoning()
 
 
-def process_one_job(store: SqliteStore) -> bool:
+def process_one_job(store: SqliteStore, *, incident_id: str | None = None) -> bool:
     """Claim and process a single job from the queue. Returns True if a job was processed."""
-    job = store.claim()
+    job = store.claim(incident_id=incident_id)
     if job is None:
         return False
 
@@ -40,7 +40,7 @@ def process_one_job(store: SqliteStore) -> bool:
             reasoning = build_reasoning_adapter(store)
             narrative = reasoning.narrate({"incident_id": inc_id, "service": payload.get("service", "unknown")})  # type: ignore[union-attr]
             inc = store.get_incident(inc_id)
-            if inc is not None:
+            if inc is not None and inc["status"] == Status.DETECTED.value:
                 inc_payload = dict(inc["payload"])  # type: ignore[arg-type]
                 inc_payload["narrative"] = narrative
                 store.save_incident(inc_id, str(inc["scenario_id"]), str(inc["service"]), Status.ATTRIBUTING.value, inc_payload)

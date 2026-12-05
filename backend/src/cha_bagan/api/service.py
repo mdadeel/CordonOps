@@ -198,13 +198,35 @@ def _available_scenarios() -> list[dict[str, str]]:
     return sorted(found.values(), key=lambda x: x["id"])
 
 
+class TelemetryConfigurationError(Exception):
+    def __init__(self, invalid_ports: list[str]) -> None:
+        self.invalid_ports = invalid_ports
+        super().__init__(f"Set {', '.join(invalid_ports)} to 'fixture' or 'live' before running analysis.")
+
+
+def _telemetry_adapter_modes() -> dict[str, str]:
+    modes = {
+        name: os.getenv(name, "fixture")
+        for name in ("METRICS_ADAPTER", "LOGS_ADAPTER", "TRACES_ADAPTER")
+    }
+    invalid = [name for name, mode in modes.items() if mode not in {"fixture", "live"}]
+    if invalid:
+        raise TelemetryConfigurationError(invalid)
+    return modes
+
+
 def get_telemetry_readiness() -> dict[str, Any]:
     """Report whether configured live telemetry can be queried; fixture mode has no external dependency."""
-    live_ports = [
-        name
-        for name in ("METRICS_ADAPTER", "LOGS_ADAPTER", "TRACES_ADAPTER")
-        if os.getenv(name, "fixture") == "live"
-    ]
+    try:
+        modes = _telemetry_adapter_modes()
+    except TelemetryConfigurationError as exc:
+        return {
+            "status": "invalid_configuration",
+            "reason": str(exc),
+            "invalid_ports": exc.invalid_ports,
+            "live_ports": [],
+        }
+    live_ports = [name for name, mode in modes.items() if mode == "live"]
     if not live_ports:
         return {"status": "fixture", "live_ports": []}
 
@@ -252,9 +274,10 @@ def _analysis_signals(
     scenario: FixtureScenario,
 ) -> tuple[list[Any], list[Any], list[Any], dict[str, str]]:
     """Use configured live query adapters only for analysis signals; fixtures remain the SLO source."""
-    metric_mode = os.getenv("METRICS_ADAPTER", "fixture")
-    log_mode = os.getenv("LOGS_ADAPTER", "fixture")
-    trace_mode = os.getenv("TRACES_ADAPTER", "fixture")
+    modes = _telemetry_adapter_modes()
+    metric_mode = modes["METRICS_ADAPTER"]
+    log_mode = modes["LOGS_ADAPTER"]
+    trace_mode = modes["TRACES_ADAPTER"]
     sources = {
         "slo_observations": "fixture",
         "metrics": metric_mode,
@@ -288,8 +311,6 @@ def _analysis_signals(
             for name, label_pairs in queries[:32]
             for result in adapter.query(name, dict(label_pairs), scenario.window)
         ]
-    elif metric_mode != "fixture":
-        raise ValueError(f"unsupported METRICS_ADAPTER {metric_mode!r}")
 
     if log_mode == "live":
         adapter = LokiLogs(os.getenv("LOKI_URL", "http://127.0.0.1:3100"))
@@ -299,8 +320,6 @@ def _analysis_signals(
             | {span.service for span in scenario.spans}
         )
         logs = [line for service_name in services[:8] for line in adapter.query(service_name, scenario.window)]
-    elif log_mode != "fixture":
-        raise ValueError(f"unsupported LOGS_ADAPTER {log_mode!r}")
 
     if trace_mode == "live":
         adapter = TempoTraces(os.getenv("TEMPO_URL", "http://127.0.0.1:3200"))
@@ -311,8 +330,6 @@ def _analysis_signals(
         for trace_id in sorted(trace_ids)[:MAX_TRACE_LOOKUPS]:
             spans_by_id.update({span.id: span for span in adapter.by_trace(trace_id)})
         spans = list(spans_by_id.values())
-    elif trace_mode != "fixture":
-        raise ValueError(f"unsupported TRACES_ADAPTER {trace_mode!r}")
 
     return metrics, logs, spans, sources
 
@@ -432,6 +449,19 @@ def get_ui_incident(incident_id: str, store: SqliteStore | None = None) -> dict[
     return found
 
 
+class ScenarioFixtureError(Exception):
+    def __init__(self, scenario_id: str) -> None:
+        self.scenario_id = scenario_id
+        super().__init__(f"Scenario {scenario_id} has an unreadable or invalid fixture.")
+
+
+def _load_scenario_fixture(path: Path, scenario_id: str) -> FixtureScenario:
+    try:
+        return FixtureScenario.load(path)
+    except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
+        raise ScenarioFixtureError(scenario_id) from exc
+
+
 def load_and_evaluate_scenario(
     scenario_id: str,
     store: SqliteStore | None = None,
@@ -440,7 +470,7 @@ def load_and_evaluate_scenario(
 ) -> dict[str, Any]:
     store = store or get_store()
     path = _find_fixture_file(scenario_id)
-    scenario = FixtureScenario.load(path)
+    scenario = _load_scenario_fixture(path, scenario_id)
     slo_cfg = load_slo(config_dir() / "slo.yaml")
     agent_cfg = load_agent(config_dir() / "agent.yaml")
 
@@ -899,11 +929,24 @@ def _evaluate_safety_chain(
     return serialized, chain_result
 
 
+def _require_reasoning_clear(inc: dict[str, Any], store: SqliteStore) -> None:
+    block = inc.get("guardrail_block")
+    if not isinstance(block, dict) or block.get("blocked") is not True:
+        return
+    message = str(block.get("reason_text") or "Reasoning guardrail refused this remediation.")
+    _append_audit(store, inc["id"], "action_refused", "guardrail:reasoning", block)
+    raise ConflictError("REASONING_GUARDRAIL_BLOCKED", message, block)
+
+
 def approve_incident(incident_id: str, actor: str = "operator", store: SqliteStore | None = None) -> dict[str, Any]:
     store = store or get_store()
     inc = get_ui_incident(incident_id, store)
     if inc is None:
         raise KeyError(incident_id)
+
+    if inc.get("status") == Status.RESOLVED.value:
+        raise ConflictError("ILLEGAL_TRANSITION", "Cannot approve remediation for a resolved incident.")
+    _require_reasoning_clear(inc, store)
 
     attr = inc.get("attribution") or {}
     if not inc.get("is_burning") or attr.get("status") != "attributed":
@@ -981,6 +1024,8 @@ def execute_incident(
     if store.get_kill_switch().get("enabled"):
         _append_audit(store, incident_id, "action_refused", "kill-switch", {"code": "KILL_SWITCH_ACTIVE"})
         raise ConflictError("KILL_SWITCH_ACTIVE", "Global Kill Switch is active; all remediations are halted.")
+
+    _require_reasoning_clear(inc, store)
 
     claim_state, cached = store.claim_idempotent(idempotency_key)
     if claim_state == "done" and cached is not None:
@@ -1326,7 +1371,10 @@ def verify_incident(
     inc = get_ui_incident(incident_id, store)
     if inc is None:
         raise KeyError(incident_id)
-    if inc.get("status") != "VERIFYING" and not inc.get("remediation_result"):
+    status = inc.get("status")
+    if status != Status.VERIFYING.value:
+        if status == Status.RESOLVED.value or inc.get("remediation_result"):
+            raise ConflictError("ILLEGAL_TRANSITION", f"Cannot verify recovery from lifecycle status {status}.")
         raise ConflictError("EXECUTION_REQUIRED", "Cannot verify before remediation executes.")
 
     evidence = inc.get("recovery_evidence")
@@ -1436,18 +1484,17 @@ def evaluate_acceptance_scorecard() -> dict[str, Any]:
         acc_dir = root / "backend" / "tests" / "acceptance"
 
     all_cases: list[dict[str, Any]] = []
+    missing_manifests: list[str] = []
     default_objective = 0.999
     for filename in ("cases-part1.json", "cases-part2.json"):
         cases_path = acc_dir / filename
         if not cases_path.exists():
+            missing_manifests.append(filename)
             continue
         raw_cases = json.loads(cases_path.read_text(encoding="utf-8"))
         if filename == "cases-part1.json" and isinstance(raw_cases, dict):
             default_objective = float(raw_cases.get("objective", 0.999))
         all_cases.extend(raw_cases.get("cases", []))
-
-    if not all_cases:
-        return {"reading": "corrected", "passed": 0, "total": 0, "cases": []}
 
     slo_cfg = load_slo(config_dir() / "slo.yaml")
     agent_cfg = load_agent(config_dir() / "agent.yaml")
@@ -1501,6 +1548,7 @@ def evaluate_acceptance_scorecard() -> dict[str, Any]:
                     "expected_error_rate": None,
                     "actual_error_rate": None,
                     "excluded": {},
+                    "check_scope": "guardrails",
                     "guardrails_verified": blocked_matches,
                     "guardrails_total": len(outputs),
                     "passed": ok,
@@ -1512,9 +1560,13 @@ def evaluate_acceptance_scorecard() -> dict[str, Any]:
         expected_uv = corrected.get("user_visible") or case.get("user_visible") or {}
         expected_burn = expected_uv.get("burn_rate")
         expected_rate = expected_uv.get("error_rate")
+        expected_total = expected_uv.get("total")
+        if expected_rate is None and expected_total and expected_uv.get("errors") is not None:
+            expected_rate = expected_uv["errors"] / expected_total
+        evaluated = expected_burn is not None or expected_rate is not None
 
         path = _find_fixture_file(sid)
-        scenario = FixtureScenario.load(path)
+        scenario = _load_scenario_fixture(path, sid)
         ind = compute_indicator(scenario.observations, rules, objective=objective, window=scenario.window)
         burn_match = (
             expected_burn is None or abs(ind.burn_rate - float(expected_burn)) <= 0.5
@@ -1522,7 +1574,7 @@ def evaluate_acceptance_scorecard() -> dict[str, Any]:
         rate_match = (
             expected_rate is None or abs(ind.user_visible_error_rate - float(expected_rate)) <= 0.002
         )
-        ok = burn_match and rate_match
+        ok = evaluated and burn_match and rate_match
         if ok:
             passed_count += 1
         results.append(
@@ -1534,6 +1586,7 @@ def evaluate_acceptance_scorecard() -> dict[str, Any]:
                 "expected_error_rate": expected_rate,
                 "actual_error_rate": round(ind.user_visible_error_rate, 6),
                 "excluded": dict(ind.excluded),
+                "check_scope": "sli" if evaluated else "not_evaluated",
                 "passed": ok,
             }
         )
@@ -1542,6 +1595,8 @@ def evaluate_acceptance_scorecard() -> dict[str, Any]:
         "reading": "corrected",
         "passed": passed_count,
         "total": len(results),
+        "evaluated": sum(case["check_scope"] != "not_evaluated" for case in results),
+        "missing_manifests": missing_manifests,
         "cases": results,
     }
 
@@ -1693,5 +1748,5 @@ def get_incident_pir(incident_id: str, store: SqliteStore | None = None) -> dict
     inc = get_ui_incident(incident_id, store)
     if inc is None:
         raise KeyError(incident_id)
-    events = store.all_audit_events(limit=200)
+    events = store.all_audit_events(limit=200, incident_id=incident_id)
     return {"incident_id": incident_id, "markdown": generate_post_incident_review(inc, events)}

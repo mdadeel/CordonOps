@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { loadScenario, setReasoningAdapter } from '../api/client'
+import { replayScenario } from '../api/client'
 import { useIncidents, useSample, useScenarios } from '../api/queries'
 import {
   Badge,
@@ -111,13 +111,21 @@ export function IncidentList() {
     [hashSearch],
   )
   const autoLoadedRef = useRef<string | null>(null)
+  const queueHeadingRef = useRef<HTMLHeadingElement>(null)
   const { data, isPending, isError, error, refetch } = useIncidents()
   const { data: sample } = useSample()
   const { data: scenarios, isPending: catalogPending, isError: catalogError } = useScenarios()
+  const canReplay = role !== 'viewer' && !catalogError
+  const hasScenarioA = scenarios?.some((s) => s.id === 'A') ?? false
   const [filter, setFilter] = useState<'all' | 'action' | 'resolved'>('all')
 
   const replay = useMutation({
-    mutationFn: (scenarioId: string) => loadScenario(scenarioId, role),
+    mutationFn: (scenarioId: string) => replayScenario(scenarioId, role),
+    onSettled: (_incident, _error, scenarioId) => {
+      if (scenarioId !== 'R') return
+      void qc.invalidateQueries({ queryKey: ['reasoning-adapter'] })
+      void qc.invalidateQueries({ queryKey: ['ready'] })
+    },
     onSuccess: (inc) => {
       qc.setQueryData(['incident', inc.id], inc)
       qc.setQueryData<Incident[]>(['incidents'], (prev) => {
@@ -135,36 +143,14 @@ export function IncidentList() {
     },
   })
 
-  const testGuardrails = useMutation({
-    mutationFn: async () => {
-      await setReasoningAdapter('fault', role)
-      return loadScenario('A', role)
-    },
-    onSuccess: (inc) => {
-      qc.setQueryData(['incident', inc.id], inc)
-      qc.setQueryData<Incident[]>(['incidents'], (prev) => {
-        const rest = (prev ?? []).filter((item) => item.id !== inc.id)
-        return [inc, ...rest]
-      })
-      void qc.invalidateQueries({ queryKey: ['incidents'] })
-      void qc.invalidateQueries({ queryKey: ['sample'] })
-      void qc.invalidateQueries({ queryKey: ['reasoning-adapter'] })
-      void qc.invalidateQueries({ queryKey: ['ready'] })
-      void qc.invalidateQueries({ queryKey: ['audit-logs'] })
-      void qc.invalidateQueries({ queryKey: ['approvals'] })
-      void qc.invalidateQueries({ queryKey: ['obs-health'] })
-      void qc.invalidateQueries({ queryKey: ['notifications'] })
-      navigate(`/incidents/${encodeURIComponent(inc.id)}`)
-    },
-  })
-
   const replayMutate = replay.mutate
   useEffect(() => {
-    if (!scenarioParam || role === 'viewer') return
+    if (!scenarioParam || !canReplay || !scenarios || scenarioParam === 'R') return
+    if (!scenarios.some((s) => s.id === scenarioParam)) return
     if (autoLoadedRef.current === scenarioParam) return
     autoLoadedRef.current = scenarioParam
     replayMutate(scenarioParam)
-  }, [scenarioParam, role, replayMutate])
+  }, [scenarioParam, canReplay, scenarios, replayMutate])
 
   const loadedScenarios = useMemo(
     () => new Set((data ?? []).map((inc) => inc.scenario)),
@@ -201,13 +187,14 @@ export function IncidentList() {
   const resolvedCount = (data ?? []).filter((i) => i.status === 'RESOLVED').length
   const peakBurn = (data ?? []).reduce((max, i) => Math.max(max, i.indicator.burn), 0)
   const burnScale = Math.max(14.4, peakBurn)
-  const replayPending = replay.isPending || testGuardrails.isPending
-  const replayError = replay.error ?? testGuardrails.error
-  const runScenarioA = (
+  const replayPending = replay.isPending
+  const faultPending = replayPending && replay.variables === 'R'
+  const replayError = replay.error
+  const runScenarioA = canReplay && hasScenarioA ? (
     <Button className="min-h-11" disabled={replayPending} onClick={() => replay.mutate('A')}>
       {replay.isPending && replay.variables === 'A' ? 'Loading Scenario A…' : 'Run Scenario A'}
     </Button>
-  )
+  ) : undefined
 
   return (
     <div className="space-y-4">
@@ -239,14 +226,24 @@ export function IncidentList() {
           Failed to load scenario: {replayError.message}
         </p>
       )}
-      {(replay.isPending || testGuardrails.isPending) && (
-        <p role="status" className="text-sm text-muted">{testGuardrails.isPending ? 'Running guardrail replay…' : `Loading Scenario ${replay.variables}…`}</p>
+      {role === 'viewer' && <p role="status" className="text-sm text-muted">Observers can inspect incidents but cannot run scenarios.</p>}
+      {scenarioParam === 'R' && (
+        <div className="space-y-2 rounded-lg border border-border bg-card p-4">
+          <p className="text-sm text-ink">Scenario R switches the global reasoning adapter to fault mode, then replays Scenario A.</p>
+          <Button disabled={!canReplay || !hasScenarioA || replayPending} onClick={() => replay.mutate('R')}>Run Scenario R</Button>
+        </div>
+      )}
+      {scenarioParam && scenarioParam !== 'R' && scenarios && !scenarios.some((s) => s.id === scenarioParam) && (
+        <p role="alert" className="text-sm text-red-700">Scenario {scenarioParam} is not available in this catalog.</p>
+      )}
+      {replayPending && (
+        <p role="status" className="text-sm text-muted">{faultPending ? 'Running guardrail replay…' : `Loading Scenario ${replay.variables}…`}</p>
       )}
 
       <section aria-labelledby="incident-queue" className="overflow-hidden rounded-xl border border-border bg-card">
         <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3">
           <div>
-            <h2 id="incident-queue" className="text-base font-semibold text-ink">Incident queue</h2>
+            <h2 id="incident-queue" ref={queueHeadingRef} tabIndex={-1} className="text-base font-semibold text-ink">Incident queue</h2>
             <p className="text-sm text-muted">Review impact and open an incident to see its next step.</p>
           </div>
           {data && data.length > 0 && (
@@ -284,10 +281,10 @@ export function IncidentList() {
           </div>
         )}
         {data && data.length === 0 && (
-          <EmptyState action={runScenarioA}>No incidents loaded. Run Scenario A to walk through the response workflow with fixture data.</EmptyState>
+          <EmptyState action={runScenarioA}>No incidents loaded.{runScenarioA && ' Run Scenario A to walk through the response workflow with fixture data.'}</EmptyState>
         )}
         {data && data.length > 0 && filtered.length === 0 && (
-          <EmptyState action={<Button variant="secondary" onClick={() => setFilter('all')}>Show all incidents</Button>}>No incidents match this filter.</EmptyState>
+          <EmptyState action={<Button variant="secondary" onClick={() => { setFilter('all'); queueHeadingRef.current?.focus() }}>Show all incidents</Button>}>No incidents match this filter.</EmptyState>
         )}
         {filtered.length > 0 && (
           <ul className="divide-y divide-border lg:hidden" aria-label="Incidents">
@@ -295,7 +292,7 @@ export function IncidentList() {
               <li key={incident.id} className="space-y-2 p-4">
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
-                    <a href={`#/incidents/${encodeURIComponent(incident.id)}`} className="text-sm font-semibold text-accent underline-offset-2 hover:underline">
+                    <a href={`#/incidents/${encodeURIComponent(incident.id)}`} aria-label={`${incident.title} (${incident.id})`} className="text-sm font-semibold text-accent underline-offset-2 hover:underline">
                       {incident.title}
                     </a>
                     <p className="text-xs text-muted"><Mono>{incident.id}</Mono></p>
@@ -337,7 +334,7 @@ export function IncidentList() {
               {filtered.map((incident) => (
                 <tr key={incident.id} className="hover:bg-secondary focus-within:bg-secondary">
                   <Td>
-                    <a href={`#/incidents/${encodeURIComponent(incident.id)}`} className="font-medium text-accent underline-offset-2 hover:underline">
+                    <a href={`#/incidents/${encodeURIComponent(incident.id)}`} aria-label={`${incident.title} (${incident.id})`} className="font-medium text-accent underline-offset-2 hover:underline">
                       {incident.title}
                     </a>
                     <div className="text-xs text-muted"><Mono>{incident.id}</Mono></div>
@@ -396,7 +393,7 @@ export function IncidentList() {
                 label="Part I · Core SLO & Safety (A–H)"
                 items={part1}
                 loadedScenarios={loadedScenarios}
-                pending={replayPending}
+                pending={replayPending || !canReplay}
                 loadingId={replay.isPending ? (replay.variables ?? null) : null}
                 recommendId={loadedScenarios.size === 0 ? 'A' : undefined}
                 onLoad={(id) => replay.mutate(id)}
@@ -405,7 +402,7 @@ export function IncidentList() {
                 label="Part II · Agentic, Multi-Source & Adversarial (I–Q)"
                 items={part2}
                 loadedScenarios={loadedScenarios}
-                pending={replayPending}
+                pending={replayPending || !canReplay}
                 loadingId={replay.isPending ? (replay.variables ?? null) : null}
                 onLoad={(id) => replay.mutate(id)}
               />
@@ -415,12 +412,12 @@ export function IncidentList() {
                 </p>
                 <button
                   type="button"
-                  disabled={replayPending}
-                  onClick={() => testGuardrails.mutate()}
+                  disabled={replayPending || !canReplay || !hasScenarioA}
+                  onClick={() => replay.mutate('R')}
                   className="rounded border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100 disabled:opacity-50"
                 >
                   <Mono className="text-xs font-semibold">R</Mono> ·{' '}
-                  {testGuardrails.isPending ? 'Testing guardrails…' : 'Test AI Guardrails (llm-faults.json)'}
+                  {faultPending ? 'Testing guardrails…' : 'Test AI Guardrails (llm-faults.json)'}
                 </button>
               </div>
             </div>

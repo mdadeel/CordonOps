@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { ApiError, getApprovals, getIncidents, getKillSwitch, getSample, loadScenario } from './client'
+import { ApiError, getApprovals, getIncident, getIncidents, getKillSwitch, getSample, loadScenario, replayScenario } from './client'
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -18,13 +18,44 @@ describe('API client requestJson & deduplication', () => {
     await expect(loadScenario('A', 'operator')).resolves.toMatchObject({ scenario: 'A' })
   })
 
+  it('distinguishes a missing incident from an unavailable API', async () => {
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json({ detail: 'Incident not found' }, { status: 404 }))
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    await expect(getIncident('INC-Z-NOT-FOUND')).resolves.toBeNull()
+    await expect(getIncident('INC-Z-NOT-FOUND')).rejects.toThrow('Failed to fetch')
+  })
+
+  it('preserves a nested API refusal without leaking raw JSON into the message', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      Response.json({ detail: { code: 'FORBIDDEN', message: 'Observers cannot run scenarios.' } }, { status: 403 }),
+    )
+    await expect(replayScenario('A', 'viewer')).rejects.toMatchObject({
+      status: 403, code: 'FORBIDDEN', message: 'Observers cannot run scenarios.',
+    })
+  })
+
+  it('runs R via fault mode then Scenario A and reports a partial failure', async () => {
+    const requests: Request[] = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const request = new Request(new URL(String(input), 'http://localhost'), init)
+      requests.push(request)
+      return requests.length === 1
+        ? Response.json({ mode: 'fault' })
+        : Response.json({ detail: 'Fixture unavailable' }, { status: 503 })
+    })
+    await expect(replayScenario('R', 'sre-lead')).rejects.toThrow('Fault mode was enabled, but Scenario A could not load.')
+    expect(requests.map((request) => new URL(request.url).pathname)).toEqual(['/api/reasoning-adapter', '/api/scenarios/A/load'])
+    expect(requests.map((request) => request.headers.get('X-Actor'))).toEqual(['sre-lead', 'sre-lead'])
+    await expect(requests[0]?.json()).resolves.toEqual({ mode: 'fault', actor: 'sre-lead' })
+  })
+
   it('preserves reasoning guardrail blocks in the approval queue', async () => {
     const block = { blocked: true, reason_code: 'MALFORMED_JSON', reason_text: 'Invalid reasoning output' }
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({
       incidents: [{
         id: 'INC-A',
         status: 'NEEDS_REVIEW',
-        chain: { outcome: 'refused', guard: 'approval', code: 'APPROVAL_REQUIRED' },
         guardrail_block: block,
       }],
     }))

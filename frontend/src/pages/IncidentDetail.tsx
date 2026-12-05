@@ -42,6 +42,12 @@ function approvalBlockReason(
   incident: Incident,
   chain: Chain | null,
 ): { code: string; message: string } | null {
+  if (incident.guardrailBlock?.blocked) {
+    return {
+      code: incident.guardrailBlock.reason_code || 'REASONING_GUARDRAIL_BLOCKED',
+      message: incident.guardrailBlock.reason_text || 'Reasoning guardrail refused this remediation.',
+    }
+  }
   if (
     chain?.outcome === 'refused' &&
     chain.code !== 'APPROVAL_REQUIRED' &&
@@ -304,10 +310,11 @@ function IncidentDetailBody({ id }: { id: string }) {
   const { data: incident, isPending, isError, error, refetch } = useIncident(id)
   const { data: approvals } = useApprovals()
   const { data: sample } = useSample()
-  const { data: auditEvents } = useAuditLogs(50)
+  const { data: auditEvents, isPending: auditPending, isError: auditError, error: auditFailure, refetch: refetchAudit } = useAuditLogs(50, id)
 
   const [idemKey, setIdemKey] = useState(() => `exec-${id}-${Date.now()}`)
   const { role: actor } = useActiveRole()
+  const isObserver = actor === 'viewer'
   const [causeReverted, setCauseReverted] = useState(true)
   const [symptomCleared, setSymptomCleared] = useState(true)
   const [conflict, setConflict] = useState<{ code: string; message: string } | null>(null)
@@ -487,9 +494,9 @@ function IncidentDetailBody({ id }: { id: string }) {
   const isExecuted = Boolean(incident.remediationResult) || incident.status === 'VERIFYING' || isResolved
   const isVerified = Boolean(incident.verified?.cause_reverted && incident.verified?.symptom_cleared)
   const canExecute =
-    !isResolved && !approvalBlock && !isReadOnlyAutonomy && Boolean(incident.approvalGranted)
-  const canVerify = !isResolved && isExecuted
-  const canClose = !isResolved && isExecuted && isVerified
+    !isObserver && !isResolved && !approvalBlock && !isReadOnlyAutonomy && Boolean(incident.approvalGranted)
+  const canVerify = !isObserver && !isResolved && isExecuted
+  const canClose = !isObserver && !isResolved && isExecuted && isVerified
   const currentStep = isResolved
     ? 'pir'
     : isVerified
@@ -538,7 +545,7 @@ function IncidentDetailBody({ id }: { id: string }) {
             <h2 className="mt-1 text-xl font-semibold tracking-tight">{responseTitle}</h2>
             <p className="mt-1.5 text-sm leading-relaxed text-slate-300">
               {workflowBlocked && approvalBlock
-                ? `${approvalBlock.message}${retryAt ? ` Retry after ${fmtLocal(retryAt)}.` : ''}`
+                ? `${approvalBlock.message}${retryAt && !incident.guardrailBlock?.blocked ? ` Retry after ${fmtLocal(retryAt)}.` : ''}`
                 : workflowBlocked && isReadOnlyAutonomy
                   ? 'Autonomy is set to observe only (L0). Change the autonomy level before executing remediation.'
                   : nextStep(incident, chain, retryAt)}
@@ -843,7 +850,7 @@ function IncidentDetailBody({ id }: { id: string }) {
                 </p>
               )}
               <div className="mt-2">
-                <Button size="sm" variant="secondary" disabled={overrideMut.isPending} onClick={handleSaveOverride}>
+                <Button size="sm" variant="secondary" disabled={isObserver || overrideMut.isPending} onClick={handleSaveOverride}>
                   {overrideMut.isPending ? 'Saving…' : 'Save correction'}
                 </Button>
               </div>
@@ -979,7 +986,9 @@ function IncidentDetailBody({ id }: { id: string }) {
               <p className="mb-3 break-words font-mono text-xs leading-relaxed text-slate-800">{incident.audit}</p>
             )}
             {(() => {
-              const events = (auditEvents ?? []).filter((ev) => ev.entity_id === incident.id)
+              if (auditPending) return <LoadingState>Loading incident audit…</LoadingState>
+              if (auditError) return <ErrorState title="Incident audit unavailable" message={auditFailure?.message} onRetry={() => void refetchAudit()} />
+              const events = auditEvents ?? []
               if (events.length === 0) {
                 return <p className="text-sm text-slate-500">No audit events recorded for this incident yet.</p>
               }
@@ -1036,7 +1045,7 @@ function IncidentDetailBody({ id }: { id: string }) {
                   <Button
                     size="sm"
                     variant="secondary"
-                    disabled={analyzeMut.isPending || !analyzeText.trim()}
+                    disabled={isObserver || analyzeMut.isPending || !analyzeText.trim()}
                     onClick={() => analyzeMut.mutate()}
                   >
                     {analyzeMut.isPending ? 'Analyzing…' : 'Analyze text'}
@@ -1067,7 +1076,7 @@ function IncidentDetailBody({ id }: { id: string }) {
                 <span className="font-medium text-slate-700">Autonomy level</span>
                 <select
                   value={incident.autonomyLevel ?? 'L2'}
-                  disabled={autonomyMut.isPending}
+                  disabled={isObserver || autonomyMut.isPending}
                   onChange={(e) => autonomyMut.mutate(e.target.value as 'L0' | 'L1' | 'L2' | 'L3')}
                   className="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800"
                 >
@@ -1142,12 +1151,13 @@ function IncidentDetailBody({ id }: { id: string }) {
                 <Button
                   variant={currentStep === 'approve' ? 'primary' : 'secondary'}
                   disabled={
+                    isObserver ||
                     approveMut.isPending ||
                     Boolean(incident.approvalGranted) ||
                     isResolved ||
                     Boolean(approvalBlock)
                   }
-                  title={approvalBlock ? approvalBlock.message : undefined}
+                  title={isObserver ? 'Observers cannot approve remediation' : approvalBlock?.message}
                   onClick={() => approveMut.mutate()}
                 >
                   {approveMut.isPending ? 'Approving…' : incident.approvalGranted ? 'Approved' : 'Approve'}
@@ -1158,11 +1168,13 @@ function IncidentDetailBody({ id }: { id: string }) {
                   title={
                     isResolved
                       ? 'Incident already resolved'
-                      : isReadOnlyAutonomy
-                        ? `Autonomy ${autonomyLevel} cannot execute`
-                        : !incident.approvalGranted
-                          ? 'Approve remediation first'
-                          : undefined
+                      : approvalBlock
+                        ? approvalBlock.message
+                        : isReadOnlyAutonomy
+                          ? `Autonomy ${autonomyLevel} cannot execute`
+                          : !incident.approvalGranted
+                            ? 'Approve remediation first'
+                            : undefined
                   }
                   onClick={() => executeMut.mutate()}
                 >
