@@ -4,12 +4,14 @@ import { loadScenario, setReasoningAdapter } from '../api/client'
 import { useIncidents, useSample, useScenarios } from '../api/queries'
 import {
   Badge,
+  Button,
   DataTable,
   EmptyState,
   ErrorState,
   Kpi,
   LoadingState,
   MeterBar,
+  Mono,
   PageHeader,
   Panel,
   SeverityIndicator,
@@ -25,17 +27,17 @@ import type { Incident, ScenarioInfo } from '../types'
 
 function causeCell(incident: Incident) {
   const attribution = incident.attribution
-  if (!attribution) return <span className="text-slate-500">Not yet attributed</span>
+  if (!attribution) return <span className="text-muted">Not yet attributed</span>
   if (attribution.status === 'attributed' && attribution.object) {
     return (
-      <span className="font-mono text-[0.8125rem]">
+      <Mono>
         {attribution.object} · {attribution.commit}
-      </span>
+      </Mono>
     )
   }
   return (
-    <span className="text-slate-700">
-      Declined <span className="text-slate-500">({modeLabel(attribution.mode)})</span>
+    <span className="text-ink/80">
+      Declined <span className="text-muted">({modeLabel(attribution.mode)})</span>
     </span>
   )
 }
@@ -60,7 +62,7 @@ function ScenarioGroup({
   if (items.length === 0) return null
   return (
     <div className="space-y-1.5">
-      <p className="text-[11px] font-medium uppercase tracking-wide text-slate-500">{label}</p>
+      <p className="text-[11px] font-medium uppercase tracking-wide text-muted">{label}</p>
       <div className="flex flex-wrap gap-1.5">
         {items.map((sc) => {
           const loaded = loadedScenarios.has(sc.id)
@@ -78,14 +80,14 @@ function ScenarioGroup({
                   ? 'border-sky-300 bg-sky-50 text-sky-900 hover:bg-sky-100'
                   : isRecommended
                     ? 'border-emerald-400 bg-emerald-50 text-emerald-950 hover:bg-emerald-100'
-                    : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
+                    : 'border-border bg-card text-ink hover:bg-secondary'
               }`}
             >
-              <span className="font-mono font-semibold">{sc.id}</span>
+              <Mono className="text-xs font-semibold">{sc.id}</Mono>
               {isLoading ? (
                 <span className="ml-1.5 font-medium text-sky-800">Loading…</span>
               ) : (
-                sc.title && <span className="ml-1.5 text-slate-600">{sc.title}</span>
+                sc.title && <span className="ml-1.5 text-muted">{sc.title}</span>
               )}
               {isRecommended && !isLoading && (
                 <span className="ml-1.5 rounded bg-emerald-200/70 px-1 py-0.5 text-[10px] font-semibold text-emerald-900">
@@ -111,7 +113,7 @@ export function IncidentList() {
   const autoLoadedRef = useRef<string | null>(null)
   const { data, isPending, isError, error, refetch } = useIncidents()
   const { data: sample } = useSample()
-  const { data: scenarios } = useScenarios()
+  const { data: scenarios, isPending: catalogPending, isError: catalogError } = useScenarios()
   const [filter, setFilter] = useState<'all' | 'action' | 'resolved'>('all')
 
   const replay = useMutation({
@@ -199,6 +201,13 @@ export function IncidentList() {
   const resolvedCount = (data ?? []).filter((i) => i.status === 'RESOLVED').length
   const peakBurn = (data ?? []).reduce((max, i) => Math.max(max, i.indicator.burn), 0)
   const burnScale = Math.max(14.4, peakBurn)
+  const replayPending = replay.isPending || testGuardrails.isPending
+  const replayError = replay.error ?? testGuardrails.error
+  const runScenarioA = (
+    <Button className="min-h-11" disabled={replayPending} onClick={() => replay.mutate('A')}>
+      {replay.isPending && replay.variables === 'A' ? 'Loading Scenario A…' : 'Run Scenario A'}
+    </Button>
+  )
 
   return (
     <div className="space-y-4">
@@ -208,31 +217,6 @@ export function IncidentList() {
           win
             ? `Indicator window ${fmtLocal(win.start)}–${fmtLocal(win.end)} (Asia/Dhaka)`
             : 'Bounded detection, attribution, safety chain, and verification queue'
-        }
-        actions={
-          data && data.length > 0 ? (
-            <div className="flex gap-1 rounded-lg border border-[#E2E8F0] bg-white p-0.5 text-xs">
-              {(
-                [
-                  ['all', `All (${data.length})`],
-                  ['action', `Open (${openCount})`],
-                  ['resolved', `Resolved (${resolvedCount})`],
-                ] as const
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  aria-pressed={filter === key}
-                  onClick={() => setFilter(key)}
-                  className={`rounded-md px-2.5 py-1 font-medium ${
-                    filter === key ? 'bg-[#2563EB] text-white' : 'text-[#64748B] hover:bg-[#F8FAFC] hover:text-[#172033]'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          ) : undefined
         }
       />
 
@@ -250,77 +234,45 @@ export function IncidentList() {
         </dl>
       )}
 
-      <Panel
-        title="Scenario Replay"
-        description="Quick start: run Scenario A for a full SLO breach → approve → execute → verify → close walkthrough, or load any fixture into SQLite. Highlighted scenarios are currently loaded."
-      >
-        {scenarios && scenarios.length > 0 ? (
-          <div className="space-y-3">
-            <ScenarioGroup
-              label="Part I · Core SLO & Safety (A–H)"
-              items={part1}
-              loadedScenarios={loadedScenarios}
-              pending={replay.isPending || testGuardrails.isPending}
-              loadingId={replay.isPending ? (replay.variables ?? null) : null}
-              recommendId={loadedScenarios.size === 0 ? 'A' : undefined}
-              onLoad={(id) => replay.mutate(id)}
-            />
-            <ScenarioGroup
-              label="Part II · Agentic, Multi-Source & Adversarial (I–Q)"
-              items={part2}
-              loadedScenarios={loadedScenarios}
-              pending={replay.isPending || testGuardrails.isPending}
-              loadingId={replay.isPending ? (replay.variables ?? null) : null}
-              onLoad={(id) => replay.mutate(id)}
-            />
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2">
-              <p className="text-[11px] text-slate-500">
-                Faulty-LLM guardrail test switches reasoning mode to <span className="font-mono">fault</span> and replays Scenario A.
-              </p>
-              <button
-                type="button"
-                disabled={replay.isPending || testGuardrails.isPending}
-                onClick={() => testGuardrails.mutate()}
-                className="rounded border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100 disabled:opacity-50"
-              >
-                <span className="font-mono font-semibold">R</span> ·{' '}
-                {testGuardrails.isPending ? 'Testing guardrails…' : 'Test AI Guardrails (llm-faults.json)'}
-              </button>
-            </div>
-          </div>
-        ) : (
-          <p className="text-xs text-slate-500">Backend scenario catalog unavailable (offline fallback active).</p>
-        )}
-        {(replay.isError || testGuardrails.isError) && (
-          <p role="alert" className="mt-2 text-xs text-red-700">
-            Failed to load scenario: {((replay.error ?? testGuardrails.error) as Error).message}
-          </p>
-        )}
-      </Panel>
-
-      {merchantRows.length > 0 && (
-        <Panel title="Merchant Watchlist" description="Per-merchant SLIs sliced independently of the global platform average.">
-          <div className="flex flex-wrap gap-3">
-            {merchantRows.map((m) => (
-              <a
-                key={`${m.incidentId}-${m.merchant_id}`}
-                href={`#/incidents/${encodeURIComponent(m.incidentId)}`}
-                className={`rounded border px-3 py-2 text-xs ${
-                  m.status === 'CRITICAL'
-                    ? 'border-red-300 bg-red-50 text-red-900'
-                    : 'border-slate-200 bg-slate-50 text-slate-800'
-                }`}
-              >
-                <span className="font-mono font-semibold">{m.merchant_id}</span> ·{' '}
-                <span>{fmtPct(m.error_rate, 1)} error</span> ({m.errors}/{m.requests}) ·{' '}
-                <Badge tone={m.status === 'CRITICAL' ? 'red' : 'green'}>{m.status}</Badge>
-              </a>
-            ))}
-          </div>
-        </Panel>
+      {replayError && (
+        <p role="alert" className="wrap-anywhere rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-900">
+          Failed to load scenario: {replayError.message}
+        </p>
+      )}
+      {(replay.isPending || testGuardrails.isPending) && (
+        <p role="status" className="text-sm text-muted">{testGuardrails.isPending ? 'Running guardrail replay…' : `Loading Scenario ${replay.variables}…`}</p>
       )}
 
-      <div className="rounded-lg border border-[#E2E8F0] bg-white">
+      <section aria-labelledby="incident-queue" className="overflow-hidden rounded-xl border border-border bg-card">
+        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3">
+          <div>
+            <h2 id="incident-queue" className="text-base font-semibold text-ink">Incident queue</h2>
+            <p className="text-sm text-muted">Review impact and open an incident to see its next step.</p>
+          </div>
+          {data && data.length > 0 && (
+            <div aria-label="Incident filters" role="group" className="flex flex-wrap gap-1 rounded-lg border border-border bg-card p-0.5 text-xs">
+              {(
+                [
+                  ['all', `All (${data.length})`],
+                  ['action', `Open (${openCount})`],
+                  ['resolved', `Resolved (${resolvedCount})`],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  aria-pressed={filter === key}
+                  onClick={() => setFilter(key)}
+                  className={`min-h-11 rounded-md px-3 font-medium ${
+                    filter === key ? 'bg-accent text-white' : 'text-muted hover:bg-secondary hover:text-ink'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+        </header>
         {isPending && <LoadingState>Loading incidents…</LoadingState>}
         {isError && (
           <div className="p-4">
@@ -332,23 +284,23 @@ export function IncidentList() {
           </div>
         )}
         {data && data.length === 0 && (
-          <EmptyState>No open incidents yet. Select a scenario above to evaluate it end-to-end.</EmptyState>
+          <EmptyState action={runScenarioA}>No incidents loaded. Run Scenario A to walk through the response workflow with fixture data.</EmptyState>
         )}
         {data && data.length > 0 && filtered.length === 0 && (
-          <EmptyState>No incidents match the selected filter.</EmptyState>
+          <EmptyState action={<Button variant="secondary" onClick={() => setFilter('all')}>Show all incidents</Button>}>No incidents match this filter.</EmptyState>
         )}
         {filtered.length > 0 && (
-          <ul className="divide-y divide-[#E2E8F0] md:hidden" aria-label="Incidents">
+          <ul className="divide-y divide-border lg:hidden" aria-label="Incidents">
             {filtered.map((incident) => (
               <li key={incident.id} className="space-y-2 p-4">
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
-                    <a href={`#/incidents/${encodeURIComponent(incident.id)}`} className="font-mono text-sm font-semibold text-[#2563EB] underline-offset-2 hover:underline">
-                      {incident.id}
+                    <a href={`#/incidents/${encodeURIComponent(incident.id)}`} className="text-sm font-semibold text-accent underline-offset-2 hover:underline">
+                      {incident.title}
                     </a>
-                    <p className="text-sm text-[#172033]">{incident.title}</p>
+                    <p className="text-xs text-muted"><Mono>{incident.id}</Mono></p>
                   </div>
-                  <span className="shrink-0 font-mono text-sm font-medium text-[#172033]">{fmtBurn(incident.indicator.burn)}</span>
+                  <Mono className="shrink-0 text-sm font-medium text-ink">{fmtBurn(incident.indicator.burn)}</Mono>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
                   <SeverityIndicator severity={incident.severity} />
@@ -358,8 +310,8 @@ export function IncidentList() {
                   {incident.guardrailBlock?.blocked && <Badge tone="amber">Guardrail</Badge>}
                   {incident.indicator.lowTrafficSuppressed && <Badge tone="sky">Low traffic guard</Badge>}
                 </div>
-                <p className="text-sm text-[#64748B]">{causeCell(incident)}</p>
-                <p className="text-xs text-[#64748B]">
+                <p className="text-sm text-muted">{causeCell(incident)}</p>
+                <p className="text-xs text-muted">
                   {fmtInt(incident.indicator.errors)} of {fmtInt(incident.indicator.requests)} failed · detected {fmtLocal(incident.detectedAt)}
                 </p>
               </li>
@@ -369,7 +321,7 @@ export function IncidentList() {
         {filtered.length > 0 && (
           <DataTable
             caption="Incidents with status, severity, burn and cause"
-            className="hidden md:block"
+            className="hidden lg:block"
           >
             <thead>
               <tr>
@@ -381,22 +333,15 @@ export function IncidentList() {
                 <Th>Cause</Th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#E2E8F0]/70">
+            <tbody className="divide-y divide-border/70">
               {filtered.map((incident) => (
-                <tr
-                  key={incident.id}
-                  onClick={(e) => {
-                    if ((e.target as HTMLElement).closest('a, button')) return
-                    navigate(`/incidents/${encodeURIComponent(incident.id)}`)
-                  }}
-                  className="cursor-pointer hover:bg-[#F8FAFC]"
-                >
+                <tr key={incident.id} className="hover:bg-secondary focus-within:bg-secondary">
                   <Td>
-                    <a href={`#/incidents/${encodeURIComponent(incident.id)}`} className="font-medium text-[#2563EB] underline-offset-2 hover:underline">
-                      <span className="font-mono text-[0.8125rem]">{incident.id}</span>
+                    <a href={`#/incidents/${encodeURIComponent(incident.id)}`} className="font-medium text-accent underline-offset-2 hover:underline">
+                      {incident.title}
                     </a>
-                    <div className="text-[#172033]">{incident.title}</div>
-                    <div className="text-xs text-[#64748B]" title={fmtUtc(incident.detectedAt)}>
+                    <div className="text-xs text-muted"><Mono>{incident.id}</Mono></div>
+                    <div className="text-xs text-muted" title={fmtUtc(incident.detectedAt)}>
                       Detected {fmtLocal(incident.detectedAt)}
                     </div>
                   </Td>
@@ -418,7 +363,7 @@ export function IncidentList() {
                   </Td>
                   <Td align="right">
                     <div className="ml-auto flex w-24 flex-col items-end gap-1">
-                      <span className="font-mono">{fmtBurn(incident.indicator.burn)}</span>
+                      <Mono>{fmtBurn(incident.indicator.burn)}</Mono>
                       <MeterBar
                         value={incident.indicator.burn}
                         max={burnScale}
@@ -431,7 +376,7 @@ export function IncidentList() {
                   </Td>
                   <Td align="right">
                     {fmtInt(incident.indicator.errors)}
-                    <span className="text-[#64748B]"> / {fmtInt(incident.indicator.requests)}</span>
+                    <span className="text-muted"> / {fmtInt(incident.indicator.requests)}</span>
                   </Td>
                   <Td>{causeCell(incident)}</Td>
                 </tr>
@@ -439,7 +384,75 @@ export function IncidentList() {
             </tbody>
           </DataTable>
         )}
-      </div>
+      </section>
+
+      <details className="rounded-lg border border-border bg-card">
+        <summary className="min-h-11 cursor-pointer px-4 py-3 text-sm font-semibold text-ink">Scenario catalog and guardrail replay</summary>
+        <div className="space-y-4 border-t border-border p-4">
+          <p className="text-sm text-muted">Replay fixture data to explore detection, approval, execution, and recovery. Highlighted scenarios are already loaded.</p>
+          {scenarios && scenarios.length > 0 ? (
+            <div className="space-y-3">
+              <ScenarioGroup
+                label="Part I · Core SLO & Safety (A–H)"
+                items={part1}
+                loadedScenarios={loadedScenarios}
+                pending={replayPending}
+                loadingId={replay.isPending ? (replay.variables ?? null) : null}
+                recommendId={loadedScenarios.size === 0 ? 'A' : undefined}
+                onLoad={(id) => replay.mutate(id)}
+              />
+              <ScenarioGroup
+                label="Part II · Agentic, Multi-Source & Adversarial (I–Q)"
+                items={part2}
+                loadedScenarios={loadedScenarios}
+                pending={replayPending}
+                loadingId={replay.isPending ? (replay.variables ?? null) : null}
+                onLoad={(id) => replay.mutate(id)}
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2">
+                <p className="text-[11px] text-muted">
+                  Faulty-LLM guardrail test switches reasoning mode to <Mono className="text-[11px]">fault</Mono> and replays Scenario A.
+                </p>
+                <button
+                  type="button"
+                  disabled={replayPending}
+                  onClick={() => testGuardrails.mutate()}
+                  className="rounded border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+                >
+                  <Mono className="text-xs font-semibold">R</Mono> ·{' '}
+                  {testGuardrails.isPending ? 'Testing guardrails…' : 'Test AI Guardrails (llm-faults.json)'}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <p className="text-sm text-muted" role="status">
+              {catalogPending ? 'Loading scenario catalog…' : catalogError ? 'Scenario catalog unavailable. Check the API connection.' : 'No scenarios are listed by the API.'}
+            </p>
+          )}
+        </div>
+      </details>
+
+      {merchantRows.length > 0 && (
+        <Panel title="Merchant Watchlist" description="Per-merchant SLIs sliced independently of the global platform average.">
+          <div className="flex flex-wrap gap-3">
+            {merchantRows.map((m) => (
+              <a
+                key={`${m.incidentId}-${m.merchant_id}`}
+                href={`#/incidents/${encodeURIComponent(m.incidentId)}`}
+                className={`rounded border px-3 py-2 text-xs ${
+                  m.status === 'CRITICAL'
+                    ? 'border-red-300 bg-red-50 text-red-900'
+                    : 'border-border bg-secondary text-ink'
+                }`}
+              >
+                <Mono className="text-xs font-semibold">{m.merchant_id}</Mono> ·{' '}
+                <span>{fmtPct(m.error_rate, 1)} error</span> ({m.errors}/{m.requests}) ·{' '}
+                <Badge tone={m.status === 'CRITICAL' ? 'red' : 'green'}>{m.status}</Badge>
+              </a>
+            ))}
+          </div>
+        </Panel>
+      )}
     </div>
   )
 }

@@ -10,6 +10,7 @@ import {
   LoadingState,
   MeterBar,
   MetricCard,
+  Mono,
   PageHeader,
   Panel,
   Td,
@@ -56,8 +57,8 @@ export function Scorecard() {
         title="Acceptance & Telemetry Scorecard"
         subtitle={
           <>
-            Dynamic parity check against <span className="font-mono">cases-part1.json</span> &amp;{' '}
-            <span className="font-mono">cases-part2.json</span> plus R13 self-telemetry &amp; R14 calibration.
+            Dynamic parity check against <Mono>cases-part1.json</Mono> &amp;{' '}
+            <Mono>cases-part2.json</Mono> plus R13 self-telemetry &amp; R14 calibration.
           </>
         }
         actions={
@@ -147,7 +148,7 @@ export function Scorecard() {
               <Badge tone={obs.degraded_mode ? 'amber' : 'green'}>
                 {obs.degraded_mode ? `Degraded: ${obs.degraded_reasons.join(', ')}` : 'Normal mode'}
               </Badge>
-              <span className="text-[#64748B]">
+              <span className="text-muted">
                 Last heartbeat {fmtLocal(obs.dead_mans_switch.last_heartbeat_at)}
               </span>
             </div>
@@ -159,25 +160,25 @@ export function Scorecard() {
                   className={`rounded-lg border p-3 text-xs ${
                     alert.state === 'firing'
                       ? 'border-red-200 bg-red-50 text-red-900'
-                      : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#172033]'
+                      : 'border-border bg-secondary text-ink'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono font-semibold">{alert.id}</span>
+                    <Mono className="text-xs font-semibold">{alert.id}</Mono>
                     <Badge tone={alert.state === 'firing' ? 'red' : 'green'}>{alert.state}</Badge>
                   </div>
-                  <p className="mt-1 text-[#64748B]">{alert.condition}</p>
+                  <p className="mt-1 text-muted">{alert.condition}</p>
                 </div>
               ))}
             </div>
 
             {obs.recent_spans && obs.recent_spans.length > 0 ? (
               <div className="space-y-2">
-                <h3 className="text-xs font-semibold text-[#172033]">Recent pipeline spans</h3>
+                <h3 className="text-xs font-semibold text-ink">Recent pipeline spans</h3>
                 <DataTable
                   caption="Recent pipeline telemetry spans"
                   minWidthClass="min-w-[36rem]"
-                  className="rounded border border-[#E2E8F0]"
+                  className="rounded border border-border"
                 >
                   <thead>
                     <tr>
@@ -188,25 +189,25 @@ export function Scorecard() {
                       <Th>Time</Th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#E2E8F0]/60 text-xs">
+                  <tbody className="divide-y divide-border/60 text-xs">
                     {obs.recent_spans.map((span, idx) => (
                       <tr key={`${span.name}-${span.timestamp}-${idx}`}>
-                        <Td className="font-mono text-[#172033]">{span.name}</Td>
-                        <Td className="font-mono text-[#64748B]">{span.kind}</Td>
+                        <Td className="text-ink"><Mono className="text-xs">{span.name}</Mono></Td>
+                        <Td className="text-muted"><Mono className="text-xs">{span.kind}</Mono></Td>
                         <Td>
                           <Badge tone={span.status === 'ok' ? 'green' : 'amber'}>{span.status}</Badge>
                         </Td>
-                        <Td align="right" className="font-mono text-[#172033]">
-                          {fmtInt(Math.round(span.duration_ms))} ms
+                        <Td align="right" className="text-ink">
+                          <Mono className="text-xs">{fmtInt(Math.round(span.duration_ms))} ms</Mono>
                         </Td>
-                        <Td className="whitespace-nowrap text-[#64748B]">{fmtLocal(span.timestamp)}</Td>
+                        <Td className="whitespace-nowrap text-muted">{fmtLocal(span.timestamp)}</Td>
                       </tr>
                     ))}
                   </tbody>
                 </DataTable>
               </div>
             ) : (
-              <p className="text-xs text-[#64748B]">No recent pipeline spans recorded.</p>
+              <p className="text-xs text-muted">No recent pipeline spans recorded.</p>
             )}
           </div>
         )}
@@ -251,28 +252,28 @@ export function Scorecard() {
                 <Th>Action</Th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#E2E8F0]/60">
+            <tbody className="divide-y divide-border/60">
               {data.cases.map((c) => {
                 const exclCount = Object.values(c.excluded ?? {}).reduce((sum, n) => sum + n, 0)
                 return (
                   <tr key={c.id}>
                     <Td>
-                      <span className="font-mono font-medium text-[#172033]">{c.id}</span>{' '}
-                      <span className="text-[#64748B]">{c.title}</span>
+                      <Mono className="font-medium text-ink">{c.id}</Mono>{' '}
+                      <span className="text-muted">{c.title}</span>
                     </Td>
-                    <Td align="right" className="font-mono">
-                      {c.expected_burn == null ? '—' : fmtBurn(c.expected_burn)}
+                    <Td align="right">
+                      <Mono>{c.expected_burn == null ? '—' : fmtBurn(c.expected_burn)}</Mono>
                     </Td>
-                    <Td align="right" className="font-mono">
-                      {c.actual_burn == null ? '—' : fmtBurn(c.actual_burn)}
+                    <Td align="right">
+                      <Mono>{c.actual_burn == null ? '—' : fmtBurn(c.actual_burn)}</Mono>
                     </Td>
-                    <Td align="right" className="font-mono">
-                      {c.expected_error_rate == null ? '—' : fmtPct(c.expected_error_rate, 2)}
+                    <Td align="right">
+                      <Mono>{c.expected_error_rate == null ? '—' : fmtPct(c.expected_error_rate, 2)}</Mono>
                     </Td>
-                    <Td align="right" className="font-mono">
-                      {c.actual_error_rate == null ? '—' : fmtPct(c.actual_error_rate, 2)}
+                    <Td align="right">
+                      <Mono>{c.actual_error_rate == null ? '—' : fmtPct(c.actual_error_rate, 2)}</Mono>
                     </Td>
-                    <Td className="font-mono text-xs text-[#64748B]">{fmtInt(exclCount)}</Td>
+                    <Td className="text-muted"><Mono className="text-xs">{fmtInt(exclCount)}</Mono></Td>
                     <Td>
                       <Badge tone={c.passed ? 'green' : 'red'}>{c.passed ? 'PASS' : 'FAIL'}</Badge>
                     </Td>

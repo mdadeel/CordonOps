@@ -236,7 +236,7 @@ function ChainPanel({ chain }: { chain: Chain | null }) {
             <Th>Detail</Th>
           </tr>
         </thead>
-        <tbody className="divide-y divide-[#E2E8F0]/60">
+        <tbody className="divide-y divide-border/60">
           {chain.decisions.map((decision) => (
             <tr key={decision.name}>
               <Td>{guardLabel(decision.name)}</Td>
@@ -251,7 +251,7 @@ function ChainPanel({ chain }: { chain: Chain | null }) {
                   <Badge tone="red">Blocked</Badge>
                 )}
               </Td>
-              <Td className="text-[#475569]">{decision.text}</Td>
+              <Td className="text-ink/80">{decision.text}</Td>
             </tr>
           ))}
         </tbody>
@@ -278,14 +278,14 @@ function EvidencePanel({ attribution }: { attribution: Attribution | null }) {
           <Th>Query</Th>
         </tr>
       </thead>
-      <tbody className="divide-y divide-[#E2E8F0]/60">
+      <tbody className="divide-y divide-border/60">
         {evidence.map((ref) => (
           <tr key={`${ref.kind}-${ref.id}`}>
             <Td className="whitespace-nowrap">{EVIDENCE_KIND_LABEL[ref.kind] ?? ref.kind}</Td>
             <Td className="whitespace-nowrap">
               <Mono>{ref.id}</Mono>
             </Td>
-            <Td className="text-[#475569]">
+            <Td className="text-ink/80">
               <Mono>{ref.query}</Mono>
             </Td>
           </tr>
@@ -660,7 +660,7 @@ function IncidentDetailBody({ id }: { id: string }) {
                     <Th>Result</Th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#E2E8F0]/60">
+                <tbody className="divide-y divide-border/60">
                   {indicator.ladder.map((tier) => {
                     const effectiveBurn = Math.max(tier.long ?? 0, tier.short ?? 0)
                     const meterMax = Math.max(tier.factor * 2, effectiveBurn, 1)
@@ -862,18 +862,18 @@ function IncidentDetailBody({ id }: { id: string }) {
                     <Th>Rationale</Th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#E2E8F0]/60">
+                <tbody className="divide-y divide-border/60">
                   {incident.trajectory.map((step) => (
                     <tr key={step.step}>
-                      <Td className="font-mono">{step.step}</Td>
+                      <Td><Mono>{step.step}</Mono></Td>
                       <Td>{step.phase}</Td>
-                      <Td className="font-mono">{step.tool}</Td>
+                      <Td><Mono>{step.tool}</Mono></Td>
                       <Td>
                         <Badge tone={step.guardrail_decision === 'ALLOWED' ? 'green' : 'amber'}>
                           {step.guardrail_decision}
                         </Badge>
                       </Td>
-                      <Td className="text-[#475569]">
+                      <Td className="text-ink/80">
                         <p>{step.reasoning_summary}</p>
                         <details className="mt-1">
                           <summary className="cursor-pointer select-none text-[11px] font-medium text-slate-500 hover:text-slate-800">
@@ -937,32 +937,32 @@ function IncidentDetailBody({ id }: { id: string }) {
                     <Th>Time</Th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#E2E8F0]/60">
+                <tbody className="divide-y divide-border/60">
                   {incident.changes.map((c) => (
                     <tr key={c.id}>
                       <Td className="whitespace-nowrap">
                         <Badge tone={c.is_emergency ? 'amber' : 'neutral'}>{c.source}</Badge>
                         {c.is_emergency && <span className="ml-1 text-[10px] font-semibold text-amber-800">EMERG</span>}
                       </Td>
-                      <Td className="font-mono">
+                      <Td>
                         <div className="whitespace-nowrap">
-                          {c.object_kind}/{c.object_name}
+                          <Mono>{c.object_kind}/{c.object_name}</Mono>
                         </div>
-                        {c.path && <div className="text-[11px] text-slate-500">{c.path}</div>}
+                        {c.path && <div className="text-muted"><Mono className="text-[11px]">{c.path}</Mono></div>}
                       </Td>
-                      <Td className="font-mono text-[#475569]">
-                        {c.field}: {c.previous_value} → {c.current_value}
+                      <Td className="text-ink/80">
+                        <Mono>{c.field}: {c.previous_value} → {c.current_value}</Mono>
                       </Td>
-                      <Td className="whitespace-nowrap text-[#64748B]">{c.author}</Td>
-                      <Td className="font-mono text-[#64748B]">
-                        <div className="whitespace-nowrap">{c.commit_sha.slice(0, 7)}</div>
+                      <Td className="whitespace-nowrap text-muted">{c.author}</Td>
+                      <Td className="text-muted">
+                        <div className="whitespace-nowrap"><Mono className="text-xs">{c.commit_sha.slice(0, 7)}</Mono></div>
                         {c.commit_message && (
-                          <div className="max-w-[14rem] truncate font-sans text-[11px] text-slate-500" title={c.commit_message}>
+                          <div className="max-w-[14rem] truncate text-[11px] text-muted" title={c.commit_message}>
                             {c.commit_message}
                           </div>
                         )}
                       </Td>
-                      <Td className="whitespace-nowrap text-[#64748B]">
+                      <Td className="whitespace-nowrap text-muted">
                         <span title={fmtUtc(c.committed_at)}>{fmtLocal(c.committed_at)}</span>
                       </Td>
                     </tr>

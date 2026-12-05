@@ -402,6 +402,7 @@ function approvalsForIncidents(incidents: Incident[]): Approval[] {
       },
       retryAt: null,
       synthetic: false,
+      guardrailBlock: inc.guardrailBlock,
       status: inc.status,
       approvalGranted: inc.approvalGranted,
     }))

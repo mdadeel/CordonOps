@@ -1,5 +1,6 @@
 import { Component, Suspense, lazy, useEffect, type ErrorInfo, type ReactNode } from 'react'
 import { Shell } from './components/Shell'
+import { Mono } from './components/ui'
 import { useRoute } from './lib/route'
 import { Approvals } from './pages/Approvals'
 import { Budget } from './pages/Budget'
@@ -28,7 +29,7 @@ class ConsoleErrorBoundary extends Component<
       return (
         <div role="alert" className="rounded-md border border-red-300 bg-red-50 p-4 text-sm text-red-900">
           <p className="font-semibold">Console failed to render this view</p>
-          <p className="mt-1 font-mono text-xs">{this.state.message}</p>
+          <p className="mt-1"><Mono className="text-xs">{this.state.message}</Mono></p>
           <button
             type="button"
             onClick={() => this.setState({ hasError: false, message: '' })}
@@ -53,7 +54,7 @@ export default function App() {
 
   if (path === '/') {
     return (
-      <Suspense fallback={<div className="min-h-screen bg-[#F5F7FA]" />}>
+      <Suspense fallback={<div className="min-h-screen bg-canvas" />}>
         <LandingPage />
       </Suspense>
     )

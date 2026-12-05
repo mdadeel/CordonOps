@@ -218,6 +218,7 @@ export interface Approval {
   chain: Chain
   retryAt: string | null
   synthetic: boolean
+  guardrailBlock?: GuardrailBlock | null
   status?: Status
   approvalGranted?: boolean
 }

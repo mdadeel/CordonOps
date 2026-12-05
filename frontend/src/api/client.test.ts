@@ -18,6 +18,19 @@ describe('API client requestJson & deduplication', () => {
     await expect(loadScenario('A', 'operator')).resolves.toMatchObject({ scenario: 'A' })
   })
 
+  it('preserves reasoning guardrail blocks in the approval queue', async () => {
+    const block = { blocked: true, reason_code: 'MALFORMED_JSON', reason_text: 'Invalid reasoning output' }
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({
+      incidents: [{
+        id: 'INC-A',
+        status: 'NEEDS_REVIEW',
+        chain: { outcome: 'refused', guard: 'approval', code: 'APPROVAL_REQUIRED' },
+        guardrail_block: block,
+      }],
+    }))
+    await expect(getApprovals()).resolves.toMatchObject([{ incidentId: 'INC-A', guardrailBlock: block }])
+  })
+
   it('throws ApiError instead of SyntaxError on non-JSON 500/502/504 responses', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       new Response('<html>502 Bad Gateway</html>', {

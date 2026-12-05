@@ -6,7 +6,7 @@ import { fmtLocal, fmtPct, fmtUtc } from '../lib/format'
 import { ActiveRoleContext, type ActiveRole } from '../lib/role'
 import { navigate } from '../lib/route'
 import type { NotificationItem } from '../types'
-import { Badge, Button, ConfirmationDialog, Td, Th } from './ui'
+import { Badge, Button, ConfirmationDialog, Mono, Td, Th } from './ui'
 
 type NavKey = 'incidents' | 'approvals' | 'budget' | 'scorecard'
 
@@ -36,8 +36,8 @@ function NavLink({
       }}
       className={`flex min-h-11 items-center gap-1.5 whitespace-nowrap rounded-md px-3 text-sm md:min-h-0 md:px-2.5 md:py-1.5 ${
         current
-          ? 'bg-[#2563EB] font-medium text-white md:bg-blue-50 md:font-semibold md:text-[#1D4ED8]'
-          : 'text-[#475569] hover:bg-[#F8FAFC] hover:text-[#172033]'
+          ? 'bg-accent font-medium text-white md:bg-blue-50 md:font-semibold md:text-accent-hover'
+          : 'text-ink/80 hover:bg-secondary hover:text-ink'
       }`}
     >
       <span>{item.label}</span>
@@ -78,26 +78,26 @@ function NotificationsMenu({ items }: { items: NotificationItem[] }) {
     <details ref={detailsRef} className="relative">
       <summary
         aria-label={`Notifications (${items.length})`}
-        className="flex cursor-pointer list-none items-center gap-1.5 rounded border border-[#E2E8F0] bg-white px-2 py-1 text-[#172033] hover:bg-[#F8FAFC]"
+        className="flex cursor-pointer list-none items-center gap-1.5 rounded border border-border bg-card px-2 py-1 text-ink hover:bg-secondary"
       >
         Alerts
-        <span className={`rounded px-1 text-[10px] font-semibold tabular-nums ${items.length > 0 ? 'bg-[#172033] text-white' : 'bg-[#F1F5F9] text-[#475569]'}`}>
+        <span className={`rounded px-1 text-[10px] font-semibold tabular-nums ${items.length > 0 ? 'bg-ink text-white' : 'bg-secondary text-muted'}`}>
           {items.length}
         </span>
       </summary>
-      <div className="absolute right-0 z-30 mt-1 w-72 max-w-[calc(100vw-2rem)] rounded-lg border border-[#E2E8F0] bg-white p-2 shadow-md">
-        <p className="border-b border-[#E2E8F0] pb-1.5 text-xs font-semibold text-[#172033]">In-app notifications</p>
+      <div className="absolute right-0 z-30 mt-1 w-72 max-w-[calc(100vw-2rem)] rounded-lg border border-border bg-card p-2 shadow-md">
+        <p className="border-b border-border pb-1.5 text-xs font-semibold text-ink">In-app notifications</p>
         {items.length === 0 ? (
-          <p className="py-2 text-xs text-[#64748B]">No notifications recorded.</p>
+          <p className="py-2 text-xs text-muted">No notifications recorded.</p>
         ) : (
-          <ul className="max-h-56 divide-y divide-[#E2E8F0]/70 overflow-auto">
+          <ul className="max-h-56 divide-y divide-border/70 overflow-auto">
             {items.slice(0, 8).map((n, idx) => {
               const incidentId = typeof n.payload?.incident_id === 'string' ? n.payload.incident_id : null
               const content = (
                 <>
-                  <div className="flex justify-between gap-2 font-mono text-slate-700">
-                    <span className="truncate">{incidentId ?? n.channel}</span>
-                    <span className="shrink-0 text-[#64748B]">{fmtLocal(n.timestamp)}</span>
+                  <div className="flex justify-between gap-2 text-ink/80">
+                    <Mono className="truncate text-xs">{incidentId ?? n.channel}</Mono>
+                    <span className="shrink-0 text-muted">{fmtLocal(n.timestamp)}</span>
                   </div>
                   <p className="text-slate-600">
                     {String(n.payload?.severity ?? '')} · {String(n.payload?.status ?? '')}
@@ -297,7 +297,7 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
         {/* Desktop sidebar: sticky full-height with non-scrolling pinned footer */}
         <aside
           aria-label="Console navigation"
-          className="sidebar hidden w-52 shrink-0 flex-col border-r border-[#E2E8F0] bg-white md:sticky md:top-0 md:flex md:h-screen md:overflow-hidden"
+          className="sidebar hidden w-52 shrink-0 flex-col border-r border-border bg-card md:sticky md:top-0 md:flex md:h-screen md:overflow-hidden"
         >
           <div className="shrink-0 px-3.5 py-3">
             <a
@@ -306,14 +306,14 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
                 e.preventDefault()
                 navigate('/incidents')
               }}
-              className="-mx-1 block rounded px-1 py-0.5 hover:bg-[#F8FAFC]"
+              className="-mx-1 block rounded px-1 py-0.5 hover:bg-secondary"
             >
-              <span className="block text-sm font-semibold tracking-tight text-[#172033]">Cha-Bagan Ops</span>
-              <span className="block text-xs text-[#64748B]">Operator console</span>
+              <span className="block text-sm font-semibold tracking-tight text-ink">Cha-Bagan Ops</span>
+              <span className="block text-xs text-muted">Operator console</span>
             </a>
           </div>
           <nav aria-label="Primary" className="min-h-0 flex-1 overflow-y-auto px-2.5 pb-2.5">
-            <p className="px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wide text-[#64748B]">
+            <p className="px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wide text-muted">
               Workspace
             </p>
             <ul className="space-y-1">
@@ -361,11 +361,11 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
           </div>
 
           {/* Sticky topbar: aligned with the content column, status left, controls right */}
-          <header className="topbar sticky top-0 z-20 border-b border-[#E2E8F0] bg-white/95 backdrop-blur-xs">
+          <header className="topbar sticky top-0 z-20 border-b border-border bg-card/95 backdrop-blur-xs">
             <div className="mx-auto flex w-full max-w-7xl flex-wrap items-center justify-between gap-2 px-3 py-2 md:flex-nowrap md:px-5">
-              <div className="flex min-w-0 items-center gap-2 text-xs text-slate-600">
+              <div className="flex min-w-0 items-center gap-2 text-xs text-muted">
                 <span className="whitespace-nowrap">
-                  SLO <span className="font-mono font-medium tabular-nums text-slate-800">{sample ? fmtPct(sample.objective, 1) : '—'}</span>{' '}
+                  SLO <Mono className="text-xs font-medium tabular-nums text-ink">{sample ? fmtPct(sample.objective, 1) : '—'}</Mono>{' '}
                   <span className="hidden sm:inline">(30d)</span>
                 </span>
                 <span title={statusBadge.title}>
@@ -490,14 +490,14 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
             onClose={() => {
               auditOpenerRef.current?.focus()
             }}
-            className="m-auto w-full max-w-4xl rounded-lg border border-[#E2E8F0] bg-white p-5 shadow-lg backdrop:bg-[#172033]/40"
+            className="m-auto w-full max-w-4xl rounded-lg border border-border bg-card p-5 shadow-lg backdrop:bg-ink/40"
           >
-            <div className="flex items-start justify-between gap-4 border-b border-[#E2E8F0] pb-3">
+            <div className="flex items-start justify-between gap-4 border-b border-border pb-3">
               <div>
-                <h2 id="audit-dialog-title" className="text-base font-semibold text-[#172033]">
+                <h2 id="audit-dialog-title" className="text-base font-semibold text-ink">
                   Global Audit Log
                 </h2>
-                <p className="text-xs text-[#64748B]">
+                <p className="text-xs text-muted">
                   Platform-wide immutable event ledger across incidents, approvals, and kill-switch toggles.
                 </p>
               </div>
@@ -507,13 +507,13 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
             </div>
             <div className="mt-3 max-h-[65vh] overflow-auto">
               {auditPending ? (
-                <p className="py-6 text-center text-xs text-[#64748B]">Loading audit events…</p>
+                <p className="py-6 text-center text-xs text-muted">Loading audit events…</p>
               ) : !auditLogs || auditLogs.length === 0 ? (
-                <p className="py-6 text-center text-xs text-[#64748B]">No audit events recorded yet.</p>
+                <p className="py-6 text-center text-xs text-muted">No audit events recorded yet.</p>
               ) : (
-                <table className="min-w-full divide-y divide-[#E2E8F0] text-xs">
+                <table className="min-w-full divide-y divide-border text-xs">
                   <caption className="sr-only">Global platform audit log events</caption>
-                  <thead className="sticky top-0 bg-[#F8FAFC]">
+                  <thead className="sticky top-0 bg-secondary">
                     <tr>
                       <Th>Time</Th>
                       <Th>Entity</Th>
@@ -522,23 +522,23 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
                       <Th>Note</Th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#E2E8F0]/60">
+                  <tbody className="divide-y divide-border/60">
                     {auditLogs.map((ev) => (
                       <tr key={ev.id}>
-                        <Td className="whitespace-nowrap text-[#64748B]">
+                        <Td className="whitespace-nowrap text-muted">
                           <span title={fmtUtc(ev.timestamp)}>{fmtLocal(ev.timestamp)}</span>
                         </Td>
-                        <Td className="whitespace-nowrap font-mono text-[#172033]">{ev.entity_id}</Td>
-                        <Td className="whitespace-nowrap font-mono font-medium text-[#172033]">{ev.event_type}</Td>
-                        <Td className="whitespace-nowrap text-[#64748B]">{ev.actor}</Td>
-                        <Td className="font-mono text-[#64748B]">
-                          <div>{ev.note ?? '—'}</div>
+                        <Td className="whitespace-nowrap text-ink"><Mono className="text-xs">{ev.entity_id}</Mono></Td>
+                        <Td className="whitespace-nowrap text-ink"><Mono className="text-xs font-medium">{ev.event_type}</Mono></Td>
+                        <Td className="whitespace-nowrap text-muted">{ev.actor}</Td>
+                        <Td className="text-muted">
+                          <Mono className="text-xs">{ev.note ?? '—'}</Mono>
                           {ev.after && Object.keys(ev.after).length > 0 && (
                             <details className="mt-1">
-                              <summary className="cursor-pointer font-sans text-[11px] font-medium text-[#2563EB] hover:text-[#1D4ED8]">
+                              <summary className="cursor-pointer font-sans text-[11px] font-medium text-accent hover:text-accent-hover">
                                 After state ({Object.keys(ev.after).length})
                               </summary>
-                              <pre className="mt-1 max-w-md overflow-x-auto rounded border border-[#E2E8F0] bg-[#F8FAFC] p-1.5 text-[11px] text-[#172033]">
+                              <pre className="mt-1 max-w-md overflow-x-auto rounded border border-border bg-secondary p-1.5 font-mono text-[11px] text-ink">
                                 {JSON.stringify(ev.after, null, 2)}
                               </pre>
                             </details>

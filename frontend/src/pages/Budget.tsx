@@ -11,6 +11,7 @@ import {
   LoadingState,
   MeterBar,
   MetricCard,
+  Mono,
   PageHeader,
   Panel,
   Td,
@@ -185,23 +186,23 @@ export function Budget() {
           <>
             {activeServiceId ? (
               <>
-                <span className="font-mono font-medium text-[#172033]">{activeServiceId}</span> ·{' '}
+                <Mono className="font-medium text-ink">{activeServiceId}</Mono> ·{' '}
               </>
             ) : null}
             Objective {fmtPct(objective, 1)} over {windowDays} days · method{' '}
-            <span className="font-mono">{primarySvc?.budgeting_method ?? 'occurrences'}</span>
+            <Mono>{primarySvc?.budgeting_method ?? 'occurrences'}</Mono>
           </>
         }
         actions={
           <>
             {sloServiceEntries.length > 1 && (
-              <label className="flex items-center gap-1.5 text-xs text-[#64748B]">
+              <label className="flex items-center gap-1.5 text-xs text-muted">
                 <span>Service</span>
                 <select
                   aria-label="SLO service"
                   value={activeServiceId ?? ''}
                   onChange={(e) => setSelectedServiceId(e.target.value)}
-                  className="rounded border border-[#E2E8F0] bg-white px-2 py-1 text-xs font-medium text-[#172033]"
+                  className="rounded border border-border bg-card px-2 py-1 text-xs font-medium text-ink"
                 >
                   {sloServiceEntries.map(([id]) => (
                     <option key={id} value={id}>
@@ -257,7 +258,7 @@ export function Budget() {
             </>
           }
         >
-          <pre className="max-h-56 overflow-auto rounded bg-[#172033] p-3 font-mono text-xs text-slate-100">
+          <pre className="max-h-56 overflow-auto rounded bg-ink p-3 font-mono text-xs text-slate-100">
             {exportedYaml}
           </pre>
         </Panel>
@@ -285,20 +286,20 @@ export function Budget() {
         >
           <div className="space-y-2">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-medium text-[#172033]">
+              <span className="font-medium text-ink">
                 <a
                   href={`#/incidents/${encodeURIComponent(worst.id)}`}
                   onClick={(e) => {
                     e.preventDefault()
                     navigate(`/incidents/${encodeURIComponent(worst.id)}`)
                   }}
-                  className="font-mono text-[#2563EB] underline-offset-2 hover:underline"
+                  className="text-accent underline-offset-2 hover:underline"
                 >
-                  {worst.id}
+                  <Mono className="text-xs">{worst.id}</Mono>
                 </a>{' '}
                 ({fmtInt(worst.indicator.errors)} / {fmtInt(allowedFailures)} allowed failures)
               </span>
-              <span className="font-mono font-semibold text-[#172033]">{fmtPct(consumed, 2)} consumed</span>
+              <Mono className="text-xs font-semibold text-ink">{fmtPct(consumed, 2)} consumed</Mono>
             </div>
             <MeterBar
               value={Math.min(consumed * 100, 100)}
@@ -308,7 +309,7 @@ export function Budget() {
               label={`Error budget consumed ${fmtPct(consumed, 2)}`}
               heightClass="h-3"
             />
-            <div className="flex justify-between text-[11px] text-slate-500">
+            <div className="flex justify-between text-[11px] text-muted">
               <span>0%</span>
               <span>25% warn</span>
               <span>100% exhausted</span>
@@ -334,7 +335,7 @@ export function Budget() {
                 <Th>Result</Th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#E2E8F0]/60">
+            <tbody className="divide-y divide-border/60">
               {worst.indicator.ladder.map((tier) => {
                 const effectiveBurn = Math.max(tier.long ?? 0, tier.short ?? 0)
                 const meterMax = Math.max(tier.factor * 2, effectiveBurn, 1)
@@ -343,13 +344,13 @@ export function Budget() {
                   <tr key={tier.tier}>
                     <Td>Tier {tier.tier}</Td>
                     <Td align="right">
-                      <span className="font-mono">{tier.long === null ? 'not covered' : fmtBurn(tier.long)}</span>
+                      <Mono>{tier.long === null ? 'not covered' : fmtBurn(tier.long)}</Mono>
                     </Td>
                     <Td align="right">
-                      <span className="font-mono">{tier.short === null ? 'not covered' : fmtBurn(tier.short)}</span>
+                      <Mono>{tier.short === null ? 'not covered' : fmtBurn(tier.short)}</Mono>
                     </Td>
                     <Td align="right">
-                      <span className="font-mono">{fmtBurn(tier.factor)}</span>
+                      <Mono>{fmtBurn(tier.factor)}</Mono>
                     </Td>
                     <Td className="min-w-28">
                       <MeterBar
@@ -374,7 +375,7 @@ export function Budget() {
               })}
             </tbody>
           </DataTable>
-          <p className="mt-6 text-xs text-[#64748B]">
+          <p className="mt-6 text-xs text-muted">
             A tier whose long window the data cannot cover fires on its short window alone, and is marked not covered.
           </p>
         </Panel>
@@ -397,14 +398,14 @@ export function Budget() {
       >
         <div className="space-y-4">
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-            <label className="flex flex-col gap-1 text-xs text-[#64748B]">
+            <label className="flex flex-col gap-1 text-xs text-muted">
               <span>Service</span>
               {knownServiceIds.length > 0 ? (
                 <select
                   aria-label="Calculator service"
                   value={calcService}
                   onChange={(e) => setCalcService(e.target.value)}
-                  className="rounded border border-[#E2E8F0] bg-white px-2 py-1.5 font-mono text-xs text-[#172033]"
+                  className="rounded border border-border bg-card px-2 py-1.5 font-mono text-xs text-ink"
                 >
                   <option value="">Default</option>
                   {knownServiceIds.map((id) => (
@@ -420,11 +421,11 @@ export function Budget() {
                   value={calcService}
                   placeholder="default"
                   onChange={(e) => setCalcService(e.target.value)}
-                  className="rounded border border-[#E2E8F0] bg-white px-2 py-1.5 font-mono text-xs text-[#172033]"
+                  className="rounded border border-border bg-card px-2 py-1.5 font-mono text-xs text-ink"
                 />
               )}
             </label>
-            <label className="flex flex-col gap-1 text-xs text-[#64748B]">
+            <label className="flex flex-col gap-1 text-xs text-muted">
               <span>Total requests</span>
               <input
                 aria-label="Total requests"
@@ -432,10 +433,10 @@ export function Budget() {
                 min={0}
                 value={calcTotalRequests}
                 onChange={(e) => setCalcTotalRequests(Math.max(0, Number(e.target.value) || 0))}
-                className="rounded border border-[#E2E8F0] bg-white px-2 py-1.5 font-mono text-xs text-[#172033]"
+                className="rounded border border-border bg-card px-2 py-1.5 font-mono text-xs text-ink"
               />
             </label>
-            <label className="flex flex-col gap-1 text-xs text-[#64748B]">
+            <label className="flex flex-col gap-1 text-xs text-muted">
               <span>Raw failures</span>
               <input
                 aria-label="Raw failures"
@@ -443,10 +444,10 @@ export function Budget() {
                 min={0}
                 value={calcRawFailures}
                 onChange={(e) => setCalcRawFailures(Math.max(0, Number(e.target.value) || 0))}
-                className="rounded border border-[#E2E8F0] bg-white px-2 py-1.5 font-mono text-xs text-[#172033]"
+                className="rounded border border-border bg-card px-2 py-1.5 font-mono text-xs text-ink"
               />
             </label>
-            <label className="flex flex-col gap-1 text-xs text-[#64748B]">
+            <label className="flex flex-col gap-1 text-xs text-muted">
               <span>Canary excluded</span>
               <input
                 aria-label="Canary excluded"
@@ -454,10 +455,10 @@ export function Budget() {
                 min={0}
                 value={calcCanaryExcluded}
                 onChange={(e) => setCalcCanaryExcluded(Math.max(0, Number(e.target.value) || 0))}
-                className="rounded border border-[#E2E8F0] bg-white px-2 py-1.5 font-mono text-xs text-[#172033]"
+                className="rounded border border-border bg-card px-2 py-1.5 font-mono text-xs text-ink"
               />
             </label>
-            <label className="flex flex-col gap-1 text-xs text-[#64748B]">
+            <label className="flex flex-col gap-1 text-xs text-muted">
               <span>Rate-limit excluded</span>
               <input
                 aria-label="Rate-limit excluded"
@@ -465,10 +466,10 @@ export function Budget() {
                 min={0}
                 value={calcRatelimitExcluded}
                 onChange={(e) => setCalcRatelimitExcluded(Math.max(0, Number(e.target.value) || 0))}
-                className="rounded border border-[#E2E8F0] bg-white px-2 py-1.5 font-mono text-xs text-[#172033]"
+                className="rounded border border-border bg-card px-2 py-1.5 font-mono text-xs text-ink"
               />
             </label>
-            <label className="flex flex-col gap-1 text-xs text-[#64748B]">
+            <label className="flex flex-col gap-1 text-xs text-muted">
               <span>Retry excluded</span>
               <input
                 aria-label="Retry excluded"
@@ -476,7 +477,7 @@ export function Budget() {
                 min={0}
                 value={calcRetryExcluded}
                 onChange={(e) => setCalcRetryExcluded(Math.max(0, Number(e.target.value) || 0))}
-                className="rounded border border-[#E2E8F0] bg-white px-2 py-1.5 font-mono text-xs text-[#172033]"
+                className="rounded border border-border bg-card px-2 py-1.5 font-mono text-xs text-ink"
               />
             </label>
           </div>
@@ -552,13 +553,13 @@ export function Budget() {
                       <Th>Status</Th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#E2E8F0]/60">
+                  <tbody className="divide-y divide-border/60">
                     {obsReport.merchants.map((m) => (
                       <tr key={m.merchant_id}>
-                        <Td className="font-mono">{m.merchant_id}</Td>
-                        <Td align="right" className="font-mono">{fmtInt(m.requests)}</Td>
-                        <Td align="right" className="font-mono">{fmtInt(m.errors)}</Td>
-                        <Td align="right" className="font-mono">{fmtPct(m.error_rate, 2)}</Td>
+                        <Td><Mono>{m.merchant_id}</Mono></Td>
+                        <Td align="right"><Mono>{fmtInt(m.requests)}</Mono></Td>
+                        <Td align="right"><Mono>{fmtInt(m.errors)}</Mono></Td>
+                        <Td align="right"><Mono>{fmtPct(m.error_rate, 2)}</Mono></Td>
                         <Td>
                           <Badge tone={m.status === 'CRITICAL' ? 'red' : 'green'}>{m.status}</Badge>
                         </Td>
@@ -604,19 +605,19 @@ export function Budget() {
                         e.preventDefault()
                         navigate(`/incidents/${encodeURIComponent(incident.id)}`)
                       }}
-                      className="font-mono text-[#2563EB] underline-offset-2 hover:underline"
+                      className="text-accent underline-offset-2 hover:underline"
                     >
-                      {incident.id}
+                      <Mono className="text-xs">{incident.id}</Mono>
                     </a>
                   </Th>
                 ))}
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#E2E8F0]/60">
+            <tbody className="divide-y divide-border/60">
               {exclusionIds.map((rule) => (
                 <tr key={rule}>
                   <Td>
-                    <span className="font-mono text-[0.8125rem]">{rule}</span>
+                    <Mono>{rule}</Mono>
                   </Td>
                   {incidents.map((incident) => (
                     <Td key={incident.id} align="right">
@@ -647,14 +648,14 @@ export function Budget() {
                 <Th>Edge path</Th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#E2E8F0]/60">
+            <tbody className="divide-y divide-border/60">
               {sloServiceEntries.map(([id, cfg]) => (
                 <tr key={id}>
-                  <Td className="font-mono">{id}</Td>
-                  <Td align="right" className="font-mono">{fmtPct(cfg.objective, 1)}</Td>
-                  <Td align="right" className="font-mono">{cfg.window_days}d</Td>
-                  <Td className="font-mono text-xs text-[#64748B]">{cfg.budgeting_method}</Td>
-                  <Td align="right" className="font-mono">{cfg.min_requests !== undefined ? fmtInt(cfg.min_requests) : '—'}</Td>
+                  <Td><Mono>{id}</Mono></Td>
+                  <Td align="right"><Mono>{fmtPct(cfg.objective, 1)}</Mono></Td>
+                  <Td align="right"><Mono>{cfg.window_days}d</Mono></Td>
+                  <Td className="text-muted"><Mono className="text-xs">{cfg.budgeting_method}</Mono></Td>
+                  <Td align="right"><Mono>{cfg.min_requests !== undefined ? fmtInt(cfg.min_requests) : '—'}</Mono></Td>
                   <Td>
                     <Badge tone={cfg.edge_path ? 'blue' : 'neutral'}>
                       {cfg.edge_path ? 'Edge path' : 'Off-edge'}
@@ -678,25 +679,25 @@ export function Budget() {
       {(services.length > 0 || edgePath.length > 0) && (
         <Panel id="services" title="Service directory" description="Edge-path membership and downstream dependencies from config/services.yaml.">
           {edgePath.length > 0 && (
-            <div className="mb-4 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2">
-              <div className="mb-1.5 text-[11px] font-medium uppercase tracking-wide text-[#64748B]">
+            <div className="mb-4 rounded-md border border-border bg-secondary px-3 py-2">
+              <div className="mb-1.5 text-[11px] font-medium uppercase tracking-wide text-muted">
                 Edge path topology
               </div>
               <div className="flex flex-wrap items-center gap-1.5 text-xs">
                 {edgePath.map((stage, idx) => (
                   <span key={`stage-${idx}`} className="inline-flex flex-wrap items-center gap-1.5">
-                    {idx > 0 && <span aria-hidden="true" className="text-[#94A3B8]">→</span>}
+                    {idx > 0 && <span aria-hidden="true" className="text-muted">→</span>}
                     {Array.isArray(stage) ? (
-                      <span className="inline-flex flex-wrap items-center gap-1 rounded border border-[#E2E8F0] bg-white px-1.5 py-0.5">
+                      <span className="inline-flex flex-wrap items-center gap-1 rounded border border-border bg-card px-1.5 py-0.5">
                         {stage.map((svcName) => (
                           <Badge key={String(svcName)} tone="blue">
-                            <span className="font-mono">{String(svcName)}</span>
+                            <Mono className="text-xs">{String(svcName)}</Mono>
                           </Badge>
                         ))}
                       </span>
                     ) : (
                       <Badge tone="blue">
-                        <span className="font-mono">{String(stage)}</span>
+                        <Mono className="text-xs">{String(stage)}</Mono>
                       </Badge>
                     )}
                   </span>
@@ -718,18 +719,18 @@ export function Budget() {
                   <Th>Depends on</Th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#E2E8F0]/60">
+              <tbody className="divide-y divide-border/60">
                 {services.map((svc) => (
                   <tr key={svc.id}>
-                    <Td className="font-mono">{svc.id}</Td>
-                    <Td className="font-mono text-xs text-[#64748B]">{svc.owner}</Td>
+                    <Td><Mono>{svc.id}</Mono></Td>
+                    <Td className="text-muted"><Mono className="text-xs">{svc.owner}</Mono></Td>
                     <Td>
                       <Badge tone={svc.edge_path ? 'blue' : 'neutral'}>
                         {svc.edge_path ? 'Edge path' : 'Off-edge'}
                       </Badge>
                     </Td>
-                    <Td className="font-mono text-xs text-[#64748B]">
-                      {svc.depends_on?.length ? svc.depends_on.join(', ') : '—'}
+                    <Td className="text-muted">
+                      <Mono className="text-xs">{svc.depends_on?.length ? svc.depends_on.join(', ') : '—'}</Mono>
                     </Td>
                   </tr>
                 ))}

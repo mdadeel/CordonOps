@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { approveIncident } from '../api/client'
 import { useApprovals } from '../api/queries'
 import { useActiveRole } from '../lib/role'
@@ -10,18 +10,67 @@ import {
   EmptyState,
   ErrorState,
   LoadingState,
+  Mono,
   PageHeader,
   Td,
   Th,
 } from '../components/ui'
 import { fmtOptionalLocal, fmtUtc } from '../lib/format'
 import { guardLabel } from '../lib/labels'
-import { navigate } from '../lib/route'
 import type { Approval } from '../types'
 
 function canApproveFromQueue(approval: Approval): boolean {
-  if (approval.synthetic || !approval.incidentId || approval.approvalGranted) return false
+  if (approval.synthetic || approval.guardrailBlock?.blocked || !approval.incidentId || approval.approvalGranted) return false
   return approval.chain.guard === null || approval.chain.guard === 'approval' || approval.chain.guard === 'autonomy_level'
+}
+
+function ApprovalDecision({ approval, pending, onApprove }: { approval: Approval; pending: boolean; onApprove: (id: string) => void }) {
+  const { incidentId, approvalGranted, retryAt } = approval
+  if (approvalGranted && incidentId) {
+    return <a className="inline-flex min-h-11 items-center font-semibold text-accent hover:underline" href={`#/incidents/${encodeURIComponent(incidentId)}`}>Open incident to execute</a>
+  }
+  if (canApproveFromQueue(approval) && incidentId) {
+    return <Button className="min-h-11" disabled={pending} onClick={() => onApprove(incidentId)}>{pending ? 'Approving…' : 'Approve'}</Button>
+  }
+  if (retryAt) return <span title={fmtUtc(retryAt)}>Retry after {fmtOptionalLocal(retryAt)}</span>
+  return <span>{approvalGranted ? 'No incident linked' : approval.synthetic ? 'Review the demo result' : 'Escalate to owner'}</span>
+}
+
+function ApprovalTarget({ approval }: { approval: Approval }) {
+  return (
+    <div className="min-w-0 space-y-1">
+      <p className="font-semibold text-ink">{approval.action.replaceAll('_', ' ')}</p>
+      <p className="wrap-anywhere text-sm text-ink/80"><Mono>{approval.target}</Mono></p>
+      {approval.incidentId && (
+        <a href={`#/incidents/${encodeURIComponent(approval.incidentId)}`} className="inline-block py-1 text-sm text-accent underline-offset-2 hover:underline"><Mono>{approval.incidentId}</Mono></a>
+      )}
+    </div>
+  )
+}
+
+function ApprovalReason({ approval }: { approval: Approval }) {
+  const ready = canApproveFromQueue(approval)
+  return (
+    <div className="space-y-1.5">
+      <div className="flex flex-wrap gap-1.5">
+        <Badge tone={approval.approvalGranted ? 'green' : ready ? 'blue' : 'amber'}>
+          {approval.approvalGranted ? 'Approved' : ready ? 'Ready for decision' : approval.retryAt ? 'Held for retry' : 'Blocked'}
+        </Badge>
+        {approval.synthetic && <Badge tone="neutral">Synthetic scenario</Badge>}
+      </div>
+      {approval.guardrailBlock?.blocked ? (
+        <>
+          <p className="text-sm text-ink/80">{approval.guardrailBlock.reason_text}</p>
+          <p className="wrap-anywhere text-xs text-muted">Guardrail · <Mono>{approval.guardrailBlock.reason_code}</Mono></p>
+        </>
+      ) : (
+        <>
+          <p className="text-sm text-ink/80">{approval.chain.text}</p>
+          <p className="wrap-anywhere text-xs text-muted">{guardLabel(approval.chain.guard)} · <Mono>{approval.chain.code}</Mono></p>
+        </>
+      )}
+    </div>
+  )
 }
 
 export function Approvals() {
@@ -30,6 +79,12 @@ export function Approvals() {
   const { data, isPending, isError, error, refetch } = useApprovals()
   const [actionError, setActionError] = useState<string | null>(null)
   const [approvedIncidentId, setApprovedIncidentId] = useState<string | null>(null)
+  const successLinkRef = useRef<HTMLAnchorElement>(null)
+  const queueHeadingRef = useRef<HTMLHeadingElement>(null)
+
+  useEffect(() => {
+    if (approvedIncidentId) successLinkRef.current?.focus()
+  }, [approvedIncidentId])
 
   const approveMut = useMutation({
     mutationFn: (incidentId: string) => approveIncident(incidentId, role),
@@ -51,7 +106,7 @@ export function Approvals() {
     <div className="space-y-4">
       <PageHeader
         title="Approvals"
-        subtitle="Actions held for operator approval or refused by the safety chain."
+        subtitle="Review the proposed change, why it is waiting, and what you can do next."
       />
 
       {actionError && (
@@ -66,22 +121,19 @@ export function Approvals() {
           className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs text-emerald-900"
         >
           <span>
-            Approved <span className="font-mono font-semibold">{approvedIncidentId}</span>. Open the incident to execute remediation.
+            Approved <Mono className="font-semibold">{approvedIncidentId}</Mono>. Open the incident to execute remediation.
           </span>
           <div className="flex items-center gap-2">
             <a
               href={`#/incidents/${encodeURIComponent(approvedIncidentId)}`}
-              onClick={(e) => {
-                e.preventDefault()
-                navigate(`/incidents/${encodeURIComponent(approvedIncidentId)}`)
-              }}
+              ref={successLinkRef}
               className="rounded border border-emerald-400 bg-white px-2.5 py-1 font-medium text-emerald-900 hover:bg-emerald-100"
             >
               Open incident →
             </a>
             <button
               type="button"
-              onClick={() => setApprovedIncidentId(null)}
+              onClick={() => { setApprovedIncidentId(null); queueHeadingRef.current?.focus() }}
               className="rounded px-2 py-1 text-emerald-800 hover:bg-emerald-100"
             >
               Dismiss
@@ -90,7 +142,11 @@ export function Approvals() {
         </div>
       )}
 
-      <div className="rounded-lg border border-[#E2E8F0] bg-white">
+      <section aria-labelledby="approval-queue" className="overflow-hidden rounded-xl border border-border bg-card">
+        <header className="border-b border-border px-4 py-3">
+          <h2 id="approval-queue" ref={queueHeadingRef} tabIndex={-1} className="text-base font-semibold text-ink">Decision queue</h2>
+          <p className="text-sm text-muted">Approval records a decision. Execution happens on the incident page.</p>
+        </header>
         {isPending && <LoadingState>Loading approvals…</LoadingState>}
         {isError && (
           <div className="p-4">
@@ -103,152 +159,39 @@ export function Approvals() {
         )}
         {data && data.length === 0 && <EmptyState>Nothing is waiting for approval.</EmptyState>}
         {data && data.length > 0 && (
-          <ul className="divide-y divide-[#E2E8F0] md:hidden" aria-label="Held and refused actions">
-            {data.map((approval) => {
-              const approvable = canApproveFromQueue(approval)
-              const rowPending = approveMut.isPending && approveMut.variables === approval.incidentId
-              return (
-                <li key={approval.id} className="space-y-2 p-4">
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <p className="font-medium text-slate-900">{approval.action}</p>
-                      <p className="break-all font-mono text-xs text-slate-500">{approval.target}</p>
-                    </div>
-                    {approvable && approval.incidentId && (
-                      <Button
-                        size="sm"
-                        disabled={rowPending}
-                        onClick={() => approveMut.mutate(approval.incidentId!)}
-                      >
-                        {rowPending ? 'Approving…' : 'Approve'}
-                      </Button>
-                    )}
-                    {approval.approvalGranted && approval.incidentId && (
-                      <a
-                        href={`#/incidents/${encodeURIComponent(approval.incidentId)}`}
-                        onClick={(e) => {
-                          e.preventDefault()
-                          navigate(`/incidents/${encodeURIComponent(approval.incidentId!)}`)
-                        }}
-                        className="shrink-0 rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-800 hover:bg-slate-50"
-                      >
-                        Open incident →
-                      </a>
-                    )}
-                  </div>
-                  {approval.synthetic && <Badge tone="amber">Synthetic scenario</Badge>}
-                  {approval.approvalGranted && <Badge tone="green">Approved</Badge>}
-                  <p className="text-sm text-slate-700">
-                    <span className="font-medium text-slate-900">{guardLabel(approval.chain.guard)}</span>{' '}
-                    <span className="font-mono text-xs text-slate-500">{approval.chain.code}</span>
-                  </p>
-                  <p className="text-sm text-slate-700">{approval.chain.text}</p>
-                  <p className="text-xs text-slate-500">
-                    {approval.approvalGranted ? (
-                      'Approved — open incident to Execute'
-                    ) : approval.retryAt ? (
-                      <>
-                        Retry after <span title={fmtUtc(approval.retryAt)}>{fmtOptionalLocal(approval.retryAt)}</span>
-                      </>
-                    ) : approvable ? (
-                      'Ready for operator decision'
-                    ) : (
-                      'Escalate to owner'
-                    )}
-                    {approval.incidentId && (
-                      <>
-                        {' · '}
-                        <a href={`#/incidents/${encodeURIComponent(approval.incidentId)}`} className="font-mono text-sky-800 underline-offset-2 hover:underline">
-                          {approval.incidentId}
-                        </a>
-                      </>
-                    )}
-                  </p>
-                </li>
-              )
-            })}
+          <ul className="divide-y divide-border lg:hidden" aria-label="Remediation decisions">
+            {data.map((approval) => (
+              <li key={approval.id} className="space-y-3 p-4">
+                <ApprovalTarget approval={approval} />
+                <ApprovalReason approval={approval} />
+                <div className="border-t border-border pt-2 text-sm text-ink/80">
+                  <ApprovalDecision approval={approval} pending={approveMut.isPending && approveMut.variables === approval.incidentId} onApprove={approveMut.mutate} />
+                </div>
+              </li>
+            ))}
           </ul>
         )}
         {data && data.length > 0 && (
-          <DataTable
-            caption="Held and refused actions with the guard that stopped them"
-            className="hidden md:block"
-          >
+          <DataTable caption="Remediation decisions by target and safety gate" className="hidden lg:block">
             <thead>
               <tr>
-                <Th>Action</Th>
-                <Th>Gate / Guard</Th>
-                <Th>Reason</Th>
+                <Th>Proposed change</Th>
+                <Th>Decision and reason</Th>
                 <Th>Next step</Th>
-                <Th>Incident</Th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#E2E8F0]/70">
-              {data.map((approval) => {
-                const approvable = canApproveFromQueue(approval)
-                const rowPending = approveMut.isPending && approveMut.variables === approval.incidentId
-                return (
-                  <tr key={approval.id} className="hover:bg-[#F8FAFC]">
-                    <Td>
-                      <div className="font-medium text-[#172033]">{approval.action}</div>
-                      <div className="font-mono text-xs text-[#64748B]">{approval.target}</div>
-                      <div className="mt-1 flex flex-wrap gap-1">
-                        {approval.synthetic && <Badge tone="amber">Synthetic scenario</Badge>}
-                        {approval.approvalGranted && <Badge tone="green">Approved</Badge>}
-                      </div>
-                    </Td>
-                    <Td>
-                      <div>{guardLabel(approval.chain.guard)}</div>
-                      <div className="font-mono text-xs text-[#64748B]">{approval.chain.code}</div>
-                    </Td>
-                    <Td className="max-w-md text-[#475569]">{approval.chain.text}</Td>
-                    <Td>
-                      {approvable && approval.incidentId ? (
-                        <Button
-                          size="sm"
-                          disabled={rowPending}
-                          onClick={() => approveMut.mutate(approval.incidentId!)}
-                        >
-                          {rowPending ? 'Approving…' : 'Approve'}
-                        </Button>
-                      ) : approval.approvalGranted ? (
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-xs text-emerald-800">Approved — open incident to Execute</span>
-                          {approval.incidentId && (
-                            <a
-                              href={`#/incidents/${encodeURIComponent(approval.incidentId)}`}
-                              onClick={(e) => {
-                                e.preventDefault()
-                                navigate(`/incidents/${encodeURIComponent(approval.incidentId!)}`)
-                              }}
-                              className="rounded border border-[#E2E8F0] bg-white px-2 py-1 text-xs font-medium text-[#172033] hover:bg-[#F8FAFC]"
-                            >
-                              Open incident →
-                            </a>
-                          )}
-                        </div>
-                      ) : approval.retryAt ? (
-                        <span title={fmtUtc(approval.retryAt)}>Retry after {fmtOptionalLocal(approval.retryAt)}</span>
-                      ) : (
-                        <span className="text-[#64748B]">Escalate to owner</span>
-                      )}
-                    </Td>
-                    <Td>
-                      {approval.incidentId ? (
-                        <a href={`#/incidents/${encodeURIComponent(approval.incidentId)}`} className="font-mono text-[0.8125rem] text-[#2563EB] underline-offset-2 hover:underline">
-                          {approval.incidentId}
-                        </a>
-                      ) : (
-                        <span className="text-[#64748B]">—</span>
-                      )}
-                    </Td>
-                  </tr>
-                )
-              })}
+            <tbody className="divide-y divide-border/70">
+              {data.map((approval) => (
+                <tr key={approval.id} className="hover:bg-secondary focus-within:bg-secondary">
+                  <Td className="w-1/3 align-top"><ApprovalTarget approval={approval} /></Td>
+                  <Td className="align-top"><ApprovalReason approval={approval} /></Td>
+                  <Td className="align-top"><ApprovalDecision approval={approval} pending={approveMut.isPending && approveMut.variables === approval.incidentId} onApprove={approveMut.mutate} /></Td>
+                </tr>
+              ))}
             </tbody>
           </DataTable>
         )}
-      </div>
+      </section>
     </div>
   )
 }
