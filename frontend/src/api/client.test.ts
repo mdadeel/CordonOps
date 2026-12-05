@@ -1,11 +1,23 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { ApiError, getApprovals, getIncidents, getKillSwitch, getSample } from './client'
+import { ApiError, getApprovals, getIncidents, getKillSwitch, getSample, loadScenario } from './client'
 
 afterEach(() => {
   vi.restoreAllMocks()
 })
 
 describe('API client requestJson & deduplication', () => {
+  it('sends the scenario load body as JSON alongside the actor header', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const request = new Request(new URL(String(input), 'http://localhost'), init)
+      expect(request.headers.get('Content-Type')).toBe('application/json')
+      expect(request.headers.get('X-Actor')).toBe('operator')
+      expect(await request.json()).toEqual({ actor: 'operator' })
+      return Response.json({ incident: { scenario: 'A' } })
+    })
+
+    await expect(loadScenario('A', 'operator')).resolves.toMatchObject({ scenario: 'A' })
+  })
+
   it('throws ApiError instead of SyntaxError on non-JSON 500/502/504 responses', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       new Response('<html>502 Bad Gateway</html>', {
