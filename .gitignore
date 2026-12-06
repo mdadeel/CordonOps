@@ -2,6 +2,7 @@
 __pycache__/
 *.py[cod]
 *$py.class
+*.egg-info/
 .venv/
 venv/
 .pytest_cache/
@@ -31,3 +32,8 @@ Thumbs.db
 
 # Local Prometheus TSDB blocks
 /deploy/prometheus-data/
+
+# Marketing / Demo / Scratch artifacts
+/brag-output/
+/brag-output-marketing/
+.hyperframes/
