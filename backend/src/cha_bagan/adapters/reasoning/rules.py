@@ -63,8 +63,15 @@ class RulesReasoning:
         }
 
     def narrate(self, incident_context: Mapping[str, object]) -> dict[str, object]:
-        inc_id = str(incident_context.get("incident_id", "unknown"))
-        service = str(incident_context.get("service", "unknown"))
+        inc_id = str(incident_context.get("incident_id") or incident_context.get("id") or "incident")
+        service = str(
+            incident_context.get("service")
+            or incident_context.get("object")
+            or incident_context.get("target")
+            or incident_context.get("blast")
+            or incident_context.get("title")
+            or "service mesh"
+        )
         eids = [str(x) for x in incident_context.get("evidence_ids", [])]  # type: ignore[union-attr]
         return {
             "summary": f"Incident {inc_id} on {service} investigated via deterministic rules.",

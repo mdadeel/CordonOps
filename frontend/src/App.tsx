@@ -2,11 +2,15 @@ import { Component, Suspense, lazy, useEffect, type ErrorInfo, type ReactNode } 
 import { Shell } from './components/Shell'
 import { Mono } from './components/ui'
 import { useRoute } from './lib/route'
+import { Alerts } from './pages/Alerts'
 import { Approvals } from './pages/Approvals'
 import { Budget } from './pages/Budget'
 import { IncidentDetail } from './pages/IncidentDetail'
 import { IncidentList } from './pages/IncidentList'
+import { Memory } from './pages/Memory'
+import { Overview } from './pages/Overview'
 import { Scorecard } from './pages/Scorecard'
+import { Topology } from './pages/Topology'
 
 const LandingPage = lazy(() => import('./landing/LandingPage'))
 
@@ -70,6 +74,24 @@ export default function App() {
       </Shell>
     )
   }
+  if (path === '/overview') {
+    return (
+      <Shell active="overview">
+        <ConsoleErrorBoundary>
+          <Overview />
+        </ConsoleErrorBoundary>
+      </Shell>
+    )
+  }
+  if (path === '/alerts') {
+    return (
+      <Shell active="alerts">
+        <ConsoleErrorBoundary>
+          <Alerts />
+        </ConsoleErrorBoundary>
+      </Shell>
+    )
+  }
   if (path === '/approvals') {
     return (
       <Shell active="approvals">
@@ -84,6 +106,24 @@ export default function App() {
       <Shell active="budget">
         <ConsoleErrorBoundary>
           <Budget />
+        </ConsoleErrorBoundary>
+      </Shell>
+    )
+  }
+  if (path === '/topology') {
+    return (
+      <Shell active="topology">
+        <ConsoleErrorBoundary>
+          <Topology />
+        </ConsoleErrorBoundary>
+      </Shell>
+    )
+  }
+  if (path === '/memory') {
+    return (
+      <Shell active="memory">
+        <ConsoleErrorBoundary>
+          <Memory />
         </ConsoleErrorBoundary>
       </Shell>
     )

@@ -335,3 +335,52 @@ export interface AnalyzeResult {
   injection_attempt_blocked: boolean
   sanitized_text: string
 }
+
+export interface AlertIngestItem {
+  source: string
+  service: string
+  title: string
+  severity: Severity
+  labels?: Record<string, string>
+}
+
+export interface CorrelatedAlertGroup {
+  group_id: string
+  fingerprint: string
+  service: string
+  title: string
+  severity: Severity
+  sources: string[]
+  count: number
+  suppressed_count: number
+  first_seen: string
+  last_seen: string
+  status: 'firing' | 'suppressed' | 'escalated' | 'resolved'
+  incident_id: string | null
+  labels: Record<string, string>
+}
+
+export interface AlertGroupsResponse {
+  groups: CorrelatedAlertGroup[]
+  total_raw: number
+  total_groups: number
+  suppressed_count: number
+  noise_reduction_pct: number
+}
+
+export interface DiagnosticFinding {
+  tool: string
+  category: 'kubernetes' | 'git' | 'observability'
+  service: string
+  status: 'ok' | 'warning' | 'error'
+  summary: string
+  details: Record<string, unknown>
+  collected_at: string
+}
+
+export interface DiagnosticReport {
+  service: string
+  read_only: boolean
+  tools_run: string[]
+  findings: DiagnosticFinding[]
+}

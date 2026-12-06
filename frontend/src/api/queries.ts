@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import {
   getAcceptance,
+  getAlertGroups,
   getApprovals,
   getAuditLogs,
   getCalibration,
@@ -49,3 +50,5 @@ export const useSloConfig = () => useQuery({ queryKey: ['slo-config'], queryFn: 
 export const useServices = () => useQuery({ queryKey: ['services'], queryFn: getServices })
 
 export const useNotifications = () => useQuery({ queryKey: ['notifications'], queryFn: getNotifications })
+
+export const useAlertGroups = () => useQuery({ queryKey: ['alert-groups'], queryFn: getAlertGroups })

@@ -1,4 +1,4 @@
-"""FastAPI entrypoint for Cha-Bagan Ops AI."""
+"""FastAPI entrypoint for CordonOps."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from cha_bagan.obs.telemetry import SELF_TELEMETRY
 from cha_bagan.worker.loop import process_one_job
 
 app = FastAPI(
-    title="Cha-Bagan Ops AI",
+    title="CordonOps",
     version="0.1.0",
     description="Bounded incident-response agent with hexagonal architecture",
 )

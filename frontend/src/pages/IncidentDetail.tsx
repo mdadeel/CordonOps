@@ -13,6 +13,7 @@ import {
   verifyIncident,
 } from '../api/client'
 import { useApprovals, useAuditLogs, useIncident, useSample } from '../api/queries'
+import { AgentTraceTimeline } from '../components/AgentTraceTimeline'
 import { useActiveRole } from '../lib/role'
 import {
   Badge,
@@ -858,61 +859,7 @@ function IncidentDetailBody({ id }: { id: string }) {
           </Panel>
 
           <Panel id="trajectory" title="Agent Trajectory" description="Bounded loop steps (Observe → Plan → Act → Reflect) with guardrail decisions.">
-            {incident.trajectory && incident.trajectory.length > 0 ? (
-              <DataTable caption="Agent trajectory steps" minWidthClass="min-w-full" className="-m-4 text-xs">
-                <thead>
-                  <tr>
-                    <Th>#</Th>
-                    <Th>Phase</Th>
-                    <Th>Tool</Th>
-                    <Th>Guardrail</Th>
-                    <Th>Rationale</Th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border/60">
-                  {incident.trajectory.map((step) => (
-                    <tr key={step.step}>
-                      <Td><Mono>{step.step}</Mono></Td>
-                      <Td>{step.phase}</Td>
-                      <Td><Mono>{step.tool}</Mono></Td>
-                      <Td>
-                        <Badge tone={step.guardrail_decision === 'ALLOWED' ? 'green' : 'amber'}>
-                          {step.guardrail_decision}
-                        </Badge>
-                      </Td>
-                      <Td className="text-ink/80">
-                        <p>{step.reasoning_summary}</p>
-                        <details className="mt-1">
-                          <summary className="cursor-pointer select-none text-[11px] font-medium text-slate-500 hover:text-slate-800">
-                            Details ({step.duration_ms} ms · {step.tokens} tokens)
-                          </summary>
-                          <div className="mt-1.5 space-y-1.5 rounded border border-slate-200 bg-slate-50 p-2 font-mono text-[11px] text-slate-700">
-                            <div>
-                              <span className="font-semibold text-slate-600">input_digest: </span>
-                              <span className="break-all">{step.input_digest || '—'}</span>
-                            </div>
-                            <div>
-                              <span className="font-semibold text-slate-600">arguments:</span>
-                              <pre className="mt-0.5 max-h-28 overflow-auto whitespace-pre-wrap rounded bg-white p-1.5 ring-1 ring-slate-200">
-                                {JSON.stringify(step.arguments, null, 2)}
-                              </pre>
-                            </div>
-                            <div>
-                              <span className="font-semibold text-slate-600">result:</span>
-                              <pre className="mt-0.5 max-h-28 overflow-auto whitespace-pre-wrap rounded bg-white p-1.5 ring-1 ring-slate-200">
-                                {JSON.stringify(step.result, null, 2)}
-                              </pre>
-                            </div>
-                          </div>
-                        </details>
-                      </Td>
-                    </tr>
-                  ))}
-                </tbody>
-              </DataTable>
-            ) : (
-              <EmptyState>No trajectory steps recorded.</EmptyState>
-            )}
+            <AgentTraceTimeline steps={incident.trajectory ?? []} />
           </Panel>
 
           <Panel id="chain" title="Safety chain" description="Guards run in a fixed order. The first blocking guard wins.">

@@ -1,4 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { FileText, RotateCcw, Search } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { resetDemo, setKillSwitch, setReasoningAdapter, type ReasoningMode } from '../api/client'
 import { useAuditLogs, useKillSwitch, useNotifications, useReadyStatus, useReasoningAdapter, useSample } from '../api/queries'
@@ -6,15 +7,28 @@ import { fmtLocal, fmtPct, fmtUtc } from '../lib/format'
 import { ActiveRoleContext, type ActiveRole } from '../lib/role'
 import { navigate } from '../lib/route'
 import type { NotificationItem } from '../types'
+import { ActionMenu, FilterSelect } from './ActionMenu'
+import { CommandPalette } from './CommandPalette'
+import { CordonLogo } from './CordonLogo'
 import { Badge, Button, ConfirmationDialog, ErrorState, Mono, Td, Th } from './ui'
 
-type NavKey = 'incidents' | 'approvals' | 'budget' | 'scorecard'
+type NavKey = 'overview' | 'incidents' | 'alerts' | 'approvals' | 'budget' | 'topology' | 'memory' | 'scorecard'
 
 const NAV: { key: NavKey; label: string; path: string }[] = [
+  { key: 'overview', label: 'Overview', path: '/overview' },
   { key: 'incidents', label: 'Incidents', path: '/incidents' },
+  { key: 'alerts', label: 'Alert Feed', path: '/alerts' },
   { key: 'approvals', label: 'Approvals', path: '/approvals' },
   { key: 'budget', label: 'Error budget', path: '/budget' },
+  { key: 'topology', label: 'Topology', path: '/topology' },
+  { key: 'memory', label: 'Memory', path: '/memory' },
   { key: 'scorecard', label: 'Scorecard', path: '/scorecard' },
+]
+
+const NAV_GROUPS: { label: string; keys: NavKey[] }[] = [
+  { label: 'Monitor', keys: ['overview', 'incidents', 'alerts'] },
+  { label: 'Investigate', keys: ['topology', 'memory'] },
+  { label: 'Govern', keys: ['approvals', 'budget', 'scorecard'] },
 ]
 
 function NavLink({
@@ -34,9 +48,9 @@ function NavLink({
         event.preventDefault()
         navigate(item.path)
       }}
-      className={`flex min-h-11 items-center gap-1.5 whitespace-nowrap rounded-md px-3 text-sm md:min-h-0 md:px-2.5 md:py-1.5 ${
+      className={`flex min-h-11 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 text-sm transition-colors md:min-h-0 md:px-2.5 md:py-1.5 ${
         current
-          ? 'bg-accent font-medium text-white md:bg-blue-50 md:font-semibold md:text-accent-hover'
+          ? 'bg-zinc-900 font-medium text-white'
           : 'text-ink/80 hover:bg-secondary hover:text-ink'
       }`}
     >
@@ -135,40 +149,33 @@ function SidebarControls({
   mode,
   modePending,
   onSwitchMode,
-  resetPending,
-  onRequestReset,
   errorMsg,
 }: {
   mode: ReasoningMode
   modePending: boolean
   onSwitchMode: (m: ReasoningMode) => void
-  resetPending: boolean
-  onRequestReset: () => void
+  resetPending?: boolean
+  onRequestReset?: () => void
   errorMsg: string | null
 }) {
   return (
-    <div className="space-y-3 text-xs">
-      <label className="block space-y-1">
-        <span className="font-medium text-slate-700">AI / Guardrail mode</span>
-        <select
+    <div className="space-y-2 text-xs">
+      <div className="space-y-1">
+        <span className="block text-[11px] font-medium text-muted">AI / Guardrail mode</span>
+        <FilterSelect
+          id="ai-guardrail-mode"
+          ariaLabel="AI / Guardrail mode"
           value={mode}
-          disabled={modePending}
-          onChange={(e) => onSwitchMode(e.target.value as ReasoningMode)}
-          className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-800"
-        >
-          <option value="rules">rules (deterministic)</option>
-          <option value="llm">llm (bounded + fallback)</option>
-          <option value="fault">fault (test guardrails)</option>
-        </select>
-      </label>
-      <button
-        type="button"
-        onClick={onRequestReset}
-        disabled={resetPending}
-        className="w-full rounded border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
-      >
-        {resetPending ? 'Resetting…' : 'Reset demo'}
-      </button>
+          onChange={(v) => {
+            if (!modePending) onSwitchMode(v as ReasoningMode)
+          }}
+          options={[
+            { value: 'rules', label: 'rules (deterministic)' },
+            { value: 'llm', label: 'llm (bounded + fallback)' },
+            { value: 'fault', label: 'fault (test guardrails)' },
+          ]}
+        />
+      </div>
       {errorMsg && (
         <p role="alert" className="rounded border border-red-200 bg-red-50 px-2 py-1 text-[11px] text-red-800">
           {errorMsg}
@@ -181,9 +188,21 @@ function SidebarControls({
 export function Shell({ active, children }: { active: NavKey; children: ReactNode }) {
   const qc = useQueryClient()
   const [role, setRole] = useState<ActiveRole>('operator')
+  const [paletteOpen, setPaletteOpen] = useState(false)
   const [confirmKind, setConfirmKind] = useState<'reset' | 'kill' | null>(null)
   const [resetNotice, setResetNotice] = useState(false)
   const [confirmKillActive, setConfirmKillActive] = useState<boolean | null>(null)
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setPaletteOpen((v) => !v)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
   const confirmDialogRef = useRef<HTMLDialogElement>(null)
   const confirmOpenerRef = useRef<HTMLElement | null>(null)
   const auditDialogRef = useRef<HTMLDialogElement>(null)
@@ -306,32 +325,55 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
         >
           <div className="shrink-0 px-3.5 py-3">
             <a
-              href="#/incidents"
+              href="#/overview"
               onClick={(e) => {
                 e.preventDefault()
-                navigate('/incidents')
+                navigate('/overview')
               }}
-              className="-mx-1 block rounded px-1 py-0.5 hover:bg-secondary"
+              className="-mx-1 flex items-center gap-2.5 rounded px-1 py-0.5 hover:bg-secondary"
             >
-              <span className="block text-sm font-semibold tracking-tight text-ink">Cha-Bagan Ops</span>
-              <span className="block text-xs text-muted">Operator console</span>
+              <CordonLogo size={26} />
+              <div>
+                <span className="block text-sm font-semibold tracking-tight text-ink">CordonOps</span>
+                <span className="block text-xs text-muted">Operator console</span>
+              </div>
             </a>
           </div>
-          <nav aria-label="Primary" className="min-h-0 flex-1 overflow-y-auto px-2.5 pb-2.5">
-            <p className="px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wide text-muted">
-              Workspace
-            </p>
-            <ul className="space-y-1">
-              {NAV.map((item) => (
-                <li key={item.key}>
-                  <NavLink
-                    item={item}
-                    current={item.key === active}
-                    badge={item.key === 'approvals' ? pendingApprovals : undefined}
-                  />
-                </li>
-              ))}
-            </ul>
+          <div className="px-2.5 pb-2">
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              className="flex w-full items-center justify-between rounded-lg border border-border bg-secondary/40 px-2.5 py-1.5 text-xs text-muted transition-colors hover:bg-secondary hover:text-ink"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Search className="h-3.5 w-3.5" />
+                Search…
+              </span>
+              <kbd className="rounded bg-card px-1.5 py-0.5 font-mono text-[10px] ring-1 ring-border">⌘K</kbd>
+            </button>
+          </div>
+          <nav aria-label="Primary" className="min-h-0 flex-1 space-y-4 overflow-y-auto px-2.5 pb-2.5">
+            {NAV_GROUPS.map((group) => (
+              <div key={group.label}>
+                <p className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted">
+                  {group.label}
+                </p>
+                <ul className="space-y-0.5">
+                  {group.keys.map((key) => {
+                    const item = NAV.find((n) => n.key === key)!
+                    return (
+                      <li key={item.key}>
+                        <NavLink
+                          item={item}
+                          current={item.key === active}
+                          badge={item.key === 'approvals' ? pendingApprovals : undefined}
+                        />
+                      </li>
+                    )
+                  })}
+                </ul>
+              </div>
+            ))}
           </nav>
           <footer className="shrink-0 border-t border-slate-200 bg-white px-3.5 py-2.5">
             <SidebarControls {...sidebarProps} />
@@ -342,7 +384,7 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
           {/* Mobile top bar */}
           <div className="border-b border-slate-200 bg-white md:hidden">
             <div className="flex items-baseline justify-between gap-2 px-4 pt-3">
-              <p className="text-sm font-semibold tracking-tight text-slate-900">Cha-Bagan Ops</p>
+              <p className="text-sm font-semibold tracking-tight text-slate-900">CordonOps</p>
               <p className="text-[11px] text-slate-500">Operator console</p>
             </div>
             <nav aria-label="Primary mobile" className="flex flex-wrap gap-1 px-3 pb-2 pt-2">
@@ -367,7 +409,7 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
 
           {/* Sticky topbar: aligned with the content column, status left, controls right */}
           <header className="topbar sticky top-0 z-20 border-b border-border bg-card/95 backdrop-blur-xs">
-            <div className="mx-auto flex w-full max-w-7xl flex-wrap items-center justify-between gap-2 px-3 py-2 md:flex-nowrap md:px-5">
+            <div className="flex w-full flex-wrap items-center justify-between gap-2 px-4 py-2 md:flex-nowrap md:px-6">
               <div className="flex min-w-0 items-center gap-2 text-xs text-muted">
                 <span className="whitespace-nowrap">
                   SLO <Mono className="text-xs font-medium tabular-nums text-ink">{sample ? fmtPct(sample.objective, 1) : '—'}</Mono>{' '}
@@ -414,29 +456,17 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
               </div>
 
               <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5 text-xs text-slate-600">
-                <button
-                  type="button"
-                  onClick={openAudit}
-                  className="whitespace-nowrap rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                >
-                  {auditError || auditPending ? 'Audit' : `Audit (${auditLogs?.length ?? 0})`}
-                </button>
                 <NotificationsMenu items={recentNotifs} />
-                <label className="flex items-center">
-                  <span className="sr-only">Active role</span>
-                  <select
-                    id="active-role"
-                    aria-label="Active role"
-                    title="Role IDs: operator, sre-lead, viewer"
-                    value={role}
-                    onChange={(e) => setRole(e.target.value as ActiveRole)}
-                    className="max-w-[7.5rem] rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-800 sm:max-w-[8.5rem]"
-                  >
-                    <option value="operator">SRE on call</option>
-                    <option value="sre-lead">Platform engineer</option>
-                    <option value="viewer">Observer (403)</option>
-                  </select>
-                </label>
+                <FilterSelect
+                  ariaLabel="Active role"
+                  value={role}
+                  onChange={(v) => setRole(v as ActiveRole)}
+                  options={[
+                    { value: 'operator', label: 'SRE on call' },
+                    { value: 'sre-lead', label: 'Platform engineer' },
+                    { value: 'viewer', label: 'Observer (403)' },
+                  ]}
+                />
                 <button
                   type="button"
                   aria-pressed={ksActive ?? undefined}
@@ -456,6 +486,23 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
                     Retry kill switch status
                   </Button>
                 )}
+                <ActionMenu
+                  label="Workspace actions"
+                  items={[
+                    {
+                      label: auditError || auditPending ? 'Audit log' : `Audit log (${auditLogs?.length ?? 0})`,
+                      icon: <FileText className="h-3.5 w-3.5" />,
+                      onClick: openAudit,
+                    },
+                    {
+                      label: 'Reset demo state',
+                      icon: <RotateCcw className="h-3.5 w-3.5" />,
+                      onClick: () => openConfirm('reset'),
+                      tone: 'danger',
+                      disabled: doReset.isPending,
+                    },
+                  ]}
+                />
               </div>
             </div>
           </header>
@@ -572,7 +619,7 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
             </div>
           </dialog>
 
-          <main id="main" tabIndex={-1} className="mx-auto w-full max-w-7xl min-w-0 flex-1 px-3 py-4 focus:outline-none md:px-5 md:py-5">
+          <main id="main" tabIndex={-1} className="w-full min-w-0 flex-1 px-4 py-4 focus:outline-none md:px-6 md:py-5">
             {controlError && (
               <div
                 role="alert"
@@ -607,6 +654,7 @@ export function Shell({ active, children }: { active: NavKey; children: ReactNod
           </main>
         </div>
       </div>
+      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
     </ActiveRoleContext.Provider>
   )
 }

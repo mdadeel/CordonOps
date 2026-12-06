@@ -1,6 +1,8 @@
 import { SAMPLE } from '../data/sample'
 import type {
   AcceptanceReport,
+  AlertGroupsResponse,
+  AlertIngestItem,
   AnalyzeResult,
   Approval,
   Attribution,
@@ -8,6 +10,7 @@ import type {
   CalibrationReport,
   Chain,
   ChangeRecord,
+  DiagnosticReport,
   EvidenceRef,
   GuardrailBlock,
   Incident,
@@ -675,4 +678,27 @@ export async function analyzeIncidentText(
       body: JSON.stringify({ text, actor }),
     },
   )
+}
+
+export async function getAlertGroups(): Promise<AlertGroupsResponse> {
+  return requestJson<AlertGroupsResponse>('/api/alerts/groups')
+}
+
+export async function ingestAlerts(alerts: AlertIngestItem[], windowSeconds = 300): Promise<AlertGroupsResponse> {
+  return requestJson<AlertGroupsResponse>('/api/alerts/ingest', {
+    method: 'POST',
+    body: JSON.stringify({ alerts, window_seconds: windowSeconds }),
+  })
+}
+
+export async function resolveAlertGroup(groupId: string, actor = 'operator'): Promise<AlertGroupsResponse> {
+  return requestJson<AlertGroupsResponse>(`/api/alerts/groups/${encodeURIComponent(groupId)}/resolve`, {
+    method: 'POST',
+    headers: { 'X-Actor': actor },
+    body: JSON.stringify({ actor }),
+  })
+}
+
+export async function runReadonlyDiagnostics(serviceId: string): Promise<DiagnosticReport> {
+  return requestJson<DiagnosticReport>(`/api/diagnostics/run?service_id=${encodeURIComponent(serviceId)}`)
 }

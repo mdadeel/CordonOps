@@ -1,4 +1,4 @@
-"""FastAPI HTTP routes for CHA-BAGAN OPS AI."""
+"""FastAPI HTTP routes for CordonOps."""
 
 from __future__ import annotations
 
@@ -8,7 +8,9 @@ from fastapi import APIRouter, Header, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from cha_bagan.adapters.diagnostics import list_diagnostic_tools, run_readonly_diagnostics
 from cha_bagan.api import service
+from cha_bagan.core.alerts import AlertDeduplicator, AlertPayload, CorrelatedAlertGroup
 
 router = APIRouter()
 
@@ -279,3 +281,76 @@ def override_incident(incident_id: str, body: OverrideRequest) -> dict[str, Any]
     except service.ConflictError as exc:
         return _conflict_response(exc)
     return {"incident": inc}
+
+
+class AlertIngestRequest(BaseModel):
+    alerts: list[AlertPayload]
+    window_seconds: int = 300
+
+
+def _alert_summary(groups: list[CorrelatedAlertGroup]) -> dict[str, Any]:
+    total_raw = sum(g.count for g in groups)
+    suppressed = sum(g.suppressed_count for g in groups)
+    noise_pct = round((suppressed / total_raw) * 100, 1) if total_raw > 0 else 0.0
+    return {
+        "groups": [g.model_dump(mode="json") for g in groups],
+        "total_raw": total_raw,
+        "total_groups": len(groups),
+        "suppressed_count": suppressed,
+        "noise_reduction_pct": noise_pct,
+    }
+
+
+@router.get("/alerts/groups")
+def list_alert_groups() -> dict[str, Any]:
+    store = service.get_store()
+    raw = store.get_state("alert_groups", []) or []
+    groups = [CorrelatedAlertGroup.model_validate(item) for item in raw]
+    return _alert_summary(groups)
+
+
+@router.post("/alerts/ingest")
+def ingest_alerts(body: AlertIngestRequest) -> dict[str, Any]:
+    store = service.get_store()
+    raw = store.get_state("alert_groups", []) or []
+    existing = [CorrelatedAlertGroup.model_validate(item) for item in raw]
+    dedup = AlertDeduplicator(window_seconds=max(1, body.window_seconds))
+    updated, created, suppressed = dedup.ingest(body.alerts, existing_groups=existing)
+    store.set_state("alert_groups", [g.model_dump(mode="json") for g in updated[:200]])
+    return {
+        "ingested": len(body.alerts),
+        "created_groups": created,
+        "suppressed_duplicates": suppressed,
+        **_alert_summary(updated),
+    }
+
+
+@router.post("/alerts/groups/{group_id}/resolve")
+def resolve_alert_group(group_id: str, body: ActorRequest | None = None) -> dict[str, Any]:
+    _require_operator(body.actor if body else "operator")
+    store = service.get_store()
+    raw = store.get_state("alert_groups", []) or []
+    groups = [CorrelatedAlertGroup.model_validate(item) for item in raw]
+    found = None
+    for g in groups:
+        if g.group_id == group_id:
+            g.status = "resolved"
+            found = g
+            break
+    if found is None:
+        raise HTTPException(status_code=404, detail=f"Alert group {group_id!r} not found")
+    store.set_state("alert_groups", [g.model_dump(mode="json") for g in groups])
+    return {"group": found.model_dump(mode="json"), **_alert_summary(groups)}
+
+
+@router.get("/diagnostics/tools")
+def get_diagnostic_tools() -> dict[str, Any]:
+    tools = list_diagnostic_tools()
+    return {"tools": [t.model_dump(mode="json") for t in tools]}
+
+
+@router.get("/diagnostics/run")
+def run_service_diagnostics(service_id: str = "payments-api") -> dict[str, Any]:
+    report = run_readonly_diagnostics(service_id)
+    return report.model_dump(mode="json")
+
