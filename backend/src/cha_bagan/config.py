@@ -290,6 +290,30 @@ class Settings(_Strict):
         return self
 
 
+def repo_root() -> Path:
+    """Project root: the backend directory when it holds fixtures and config, else its parent."""
+    backend = Path(__file__).resolve().parents[2]
+    if (backend / "fixtures").exists() and (backend / "config").exists():
+        return backend
+    return backend.parent
+
+
+def database_path() -> str:
+    """Single source of truth for the SQLite file used by both the API and the worker.
+
+    Precedence: CHA_BAGAN_DB, then a sqlite:/// DATABASE_URL, then a Vercel scratch path, then the repo default.
+    """
+    if os.getenv("CHA_BAGAN_DB"):
+        return os.environ["CHA_BAGAN_DB"]
+    url = os.getenv("DATABASE_URL")
+    if url and url.startswith("sqlite:///"):
+        raw = Path(url.removeprefix("sqlite:///"))
+        return str(raw if raw.is_absolute() else repo_root() / raw)
+    if os.getenv("VERCEL"):
+        return "/tmp/cha_bagan.db"
+    return str(repo_root() / "cha_bagan.db")
+
+
 def config_dir() -> Path:
     """Config directory: $CHA_BAGAN_CONFIG_DIR, else ./config if present, else the repo config."""
     override = os.environ.get(CONFIG_DIR_ENV)

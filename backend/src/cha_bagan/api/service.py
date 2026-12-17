@@ -31,7 +31,7 @@ from cha_bagan.adapters.telemetry.live import (
     PrometheusMetrics,
     TempoTraces,
 )
-from cha_bagan.config import config_dir, load_agent, load_slo
+from cha_bagan.config import config_dir, database_path, load_agent, load_slo, repo_root
 from cha_bagan.core.agent.loop import AgentBudget, AutonomyLevel, BoundedAgentLoop
 from cha_bagan.core.domain import ConfigRevision, HistoryEvent, RequestObservation, Window
 from cha_bagan.core.guardrails.validator import (
@@ -80,23 +80,11 @@ class ConflictError(Exception):
 
 
 def _repo_root() -> Path:
-    p3 = Path(__file__).resolve().parents[3]
-    if (p3 / "fixtures").exists() and (p3 / "config").exists():
-        return p3
-    return Path(__file__).resolve().parents[4]
+    return repo_root()
 
 
 def _db_path() -> str:
-    if os.getenv("CHA_BAGAN_DB"):
-        return os.environ["CHA_BAGAN_DB"]
-    url = os.getenv("DATABASE_URL")
-    if url and url.startswith("sqlite:///"):
-        raw = url.removeprefix("sqlite:///")
-        p = Path(raw)
-        return str(p if p.is_absolute() else _repo_root() / p)
-    if os.getenv("VERCEL"):
-        return "/tmp/cha_bagan.db"
-    return str(_repo_root() / "cha_bagan.db")
+    return database_path()
 
 
 _STORE: SqliteStore | None = None
@@ -1010,6 +998,10 @@ def _claim_action_budget_slot(
     return None
 
 
+# Seconds after which an un-finished execution claim is treated as abandoned (crashed process).
+EXECUTION_LEASE_SECONDS = 300.0
+
+
 def execute_incident(
     incident_id: str,
     idempotency_key: str,
@@ -1027,7 +1019,7 @@ def execute_incident(
 
     _require_reasoning_clear(inc, store)
 
-    claim_state, cached = store.claim_idempotent(idempotency_key)
+    claim_state, cached = store.claim_idempotent(idempotency_key, lease_seconds=EXECUTION_LEASE_SECONDS)
     if claim_state == "done" and cached is not None:
         return {**cached, "incident": inc, "replayed": True}
     if claim_state == "in_progress":
@@ -1038,6 +1030,10 @@ def execute_incident(
 
     budget_slot_key: str | None = None
     try:
+        # Re-check after the claim: the kill switch may have been enabled between the first check and now.
+        if store.get_kill_switch().get("enabled"):
+            _append_audit(store, incident_id, "action_refused", "kill-switch", {"code": "KILL_SWITCH_ACTIVE"})
+            raise ConflictError("KILL_SWITCH_ACTIVE", "Global Kill Switch is active; all remediations are halted.")
         try:
             cur_status = Status(str(inc.get("status", "DETECTED")))
         except ValueError as exc:

@@ -9,6 +9,7 @@ from cha_bagan.adapters.persistence.sqlite import SqliteStore
 from cha_bagan.adapters.reasoning.fault import FaultReasoning
 from cha_bagan.adapters.reasoning.llm import FreeTierLLMReasoning, OllamaReasoning
 from cha_bagan.adapters.reasoning.rules import RulesReasoning
+from cha_bagan.config import database_path
 from cha_bagan.core.lifecycle.state import Status
 from cha_bagan.core.ports import Reasoning
 
@@ -53,8 +54,7 @@ def process_one_job(store: SqliteStore, *, incident_id: str | None = None) -> bo
 
 
 def main() -> None:
-    db_path = os.getenv("CHA_BAGAN_DB", "cha_bagan.db")
-    store = SqliteStore(db_path)
+    store = SqliteStore(database_path())
     while True:
         if not process_one_job(store):
             time.sleep(0.5)

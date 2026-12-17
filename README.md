@@ -206,7 +206,7 @@ Copy [`.env.example`](.env.example) to `.env` and customize as needed:
 | `TURSO_DATABASE_URL` / `TURSO_AUTH_TOKEN` | _(unset)_ | Optional Turso libSQL remote database credentials |
 | `METRICS_ADAPTER` / `LOGS_ADAPTER` / `TRACES_ADAPTER` / `CHANGE_EVENT_ADAPTER` | `fixture` | Telemetry and change-event source adapters (`fixture` \| `live`) |
 | `REASONING_ADAPTER` | `rules` | `rules` \| `llm` \| `fault` |
-| `REMEDIATION_ADAPTER` | `simulated-cluster` | `simulated-cluster` \| `git_pr` |
+| `REMEDIATION_ADAPTER` | `simulated-cluster` | `simulated-cluster` \| `git_pr` (simulation only — no real Git/GitHub calls) |
 | `NOTIFICATION_ADAPTER` | `inapp` | Notification delivery adapter |
 | `OLLAMA_BASE_URL` / `OLLAMA_MODEL` | `http://localhost:11434` / `qwen2.5:7b-instruct` | Local Ollama endpoint and model (when `REASONING_ADAPTER=llm`) |
 | `GROQ_API_KEY` / `GEMINI_API_KEY` | _(unset)_ | Optional free-tier cloud LLM keys (when `REASONING_ADAPTER=llm`) |

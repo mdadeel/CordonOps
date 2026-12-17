@@ -1,32 +1,28 @@
-# React + TypeScript + Vite
+# CordonOps Operator Console (frontend)
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+React 19 + TypeScript + Vite UI for the CordonOps incident-response backend.
 
-Currently, two official plugins are available:
+## Commands
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+Run from this directory (`frontend/`):
 
-## React Compiler
+| Command | Purpose |
+| --- | --- |
+| `npm ci` | Install dependencies from `package-lock.json` |
+| `npm run dev` | Start the Vite dev server (proxies `/api` to the backend) |
+| `npm run build` | Type-check (`tsc -b`) and build to `dist/` |
+| `npm run lint` | Run oxlint |
+| `npm test` | Run Vitest unit tests |
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+From the repository root, `make frontend-dev`, `make frontend-build`, `make frontend-lint`, and `make frontend-test` run the same commands.
 
-## Expanding the Oxlint configuration
+## Layout
 
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `tsrs` and editing `.oxlintrc.json`:
+- `src/api/` — typed REST client and React Query hooks. Network errors currently fall back to bundled sample data (see `docs/REMEDIATION_PLAN.md`, item 8).
+- `src/pages/` — screens (incident list/detail, approvals, alerts, topology, memory, scorecard, budget).
+- `src/lib/role.ts` — the operator/viewer role is a **UI-only** setting. The backend currently trusts the `X-Actor` header; it is not an authentication boundary.
+- `src/landing/` — the public landing page.
 
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
-```
+## Environment
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+The Vite dev server proxies `/api`, `/health`, and `/ready` to the backend at `127.0.0.1:8001` (see `vite.config.ts`). Do not hard-code `localhost` in browser code; use relative `/api` URLs.

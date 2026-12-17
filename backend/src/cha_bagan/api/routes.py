@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from typing import Any, Literal
 
 from fastapi import APIRouter, Header, HTTPException
@@ -102,6 +103,11 @@ def reset_demo(
     x_actor: str | None = Header(default=None, alias="X-Actor"),
 ) -> dict[str, str]:
     _require_operator(x_actor or actor or (body.actor if body else "operator"))
+    if os.getenv("APP_ENV", "development").strip().lower() in ("production", "prod"):
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "FORBIDDEN", "message": "Demo reset is disabled in production."},
+        )
     service.get_store().reset_demo_state()
     return {"status": "reset"}
 
@@ -286,6 +292,7 @@ def override_incident(incident_id: str, body: OverrideRequest) -> dict[str, Any]
 class AlertIngestRequest(BaseModel):
     alerts: list[AlertPayload]
     window_seconds: int = 300
+    actor: str = "operator"
 
 
 def _alert_summary(groups: list[CorrelatedAlertGroup]) -> dict[str, Any]:
@@ -310,7 +317,11 @@ def list_alert_groups() -> dict[str, Any]:
 
 
 @router.post("/alerts/ingest")
-def ingest_alerts(body: AlertIngestRequest) -> dict[str, Any]:
+def ingest_alerts(
+    body: AlertIngestRequest,
+    x_actor: str | None = Header(default=None, alias="X-Actor"),
+) -> dict[str, Any]:
+    _require_operator(x_actor or body.actor)
     store = service.get_store()
     raw = store.get_state("alert_groups", []) or []
     existing = [CorrelatedAlertGroup.model_validate(item) for item in raw]

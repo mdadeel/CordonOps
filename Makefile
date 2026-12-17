@@ -11,7 +11,7 @@ else
 	BIN := $(VENV)/bin
 endif
 
-.PHONY: setup test lint arch-test api worker frontend-dev frontend-build
+.PHONY: setup test lint arch-test api worker frontend-dev frontend-build frontend-lint frontend-test
 
 setup:
 	$(PY) -m venv $(VENV)
@@ -37,3 +37,9 @@ frontend-dev:
 
 frontend-build:
 	cd frontend && npm run build
+
+frontend-lint:
+	cd frontend && npm run lint
+
+frontend-test:
+	cd frontend && npm test

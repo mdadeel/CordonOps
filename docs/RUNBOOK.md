@@ -95,3 +95,10 @@ The script loads a scenario on instance A, approves on B, executes and replays t
 cd d:\hackathon\ChaNin\cha-bagan-ops\backend
 .\.venv\Scripts\pytest.exe
 ```
+
+## 5. Known Access-Control Limits (read before exposing the API)
+
+- Operator vs. viewer roles are decided by the caller-supplied `X-Actor` header or `actor` field. Any value other than `viewer`, `readonly`, or `read-only` is treated as an operator. Do not expose the API beyond a trusted network until server-side authentication is implemented (`docs/REMEDIATION_PLAN.md`, open decision A).
+- `GET /api/diagnostics/run` is not authenticated and runs read-only probes (kubectl, git, telemetry endpoints).
+- `POST /api/demo/reset` is refused when `APP_ENV=production`. It keeps the audit log.
+- `REMEDIATION_ADAPTER=git_pr` is a simulation; it does not change any repository.

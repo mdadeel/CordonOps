@@ -90,6 +90,16 @@ def _now_iso() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def _is_stale(created_at: str, now: datetime, lease_seconds: float) -> bool:
+    try:
+        started = datetime.fromisoformat(created_at)
+    except (TypeError, ValueError):
+        return True  # unparseable timestamp: treat the claim as abandoned
+    if started.tzinfo is None:
+        started = started.replace(tzinfo=UTC)
+    return (now - started).total_seconds() > lease_seconds
+
+
 class ConcurrencyConflictError(Exception):
     """Raised when optimistic locking detects a stale incident version."""
 
@@ -535,24 +545,43 @@ class SqliteStore:
                 (key, json.dumps(dict(response), default=str), _now_iso()),
             )
 
-    def claim_idempotent(self, key: str) -> tuple[str, dict[str, object] | None]:
-        """Atomically claim an idempotency key across processes; returns ('claimed'|'in_progress'|'done', payload)."""
+    def claim_idempotent(
+        self, key: str, *, lease_seconds: float | None = None
+    ) -> tuple[str, dict[str, object] | None]:
+        """Atomically claim an idempotency key across processes; returns ('claimed'|'in_progress'|'done', payload).
+
+        With ``lease_seconds`` set, an in-progress claim older than the lease is considered abandoned (for example
+        the process crashed after claiming) and is taken over. Without it, in-progress claims never expire, which
+        is the required behaviour for permanent slots such as agent action budgets.
+        """
+        now = datetime.now(UTC)
         sentinel = json.dumps({"__status": "in_progress"})
         with closing(self._connect()) as conn, conn:
             cur = conn.execute(
                 "INSERT INTO idempotency_keys (key, response_json, created_at) VALUES (?, ?, ?) "
                 "ON CONFLICT(key) DO NOTHING",
-                (key, sentinel, _now_iso()),
+                (key, sentinel, now.isoformat()),
             )
             if cur.rowcount == 1:
                 return "claimed", None
-            row = conn.execute("SELECT response_json FROM idempotency_keys WHERE key = ?", (key,)).fetchone()
-        if row is None:
-            return "in_progress", None
-        data = json.loads(row["response_json"])
-        if data.get("__status") == "in_progress":
-            return "in_progress", None
-        return "done", data
+            row = conn.execute(
+                "SELECT response_json, created_at FROM idempotency_keys WHERE key = ?", (key,)
+            ).fetchone()
+            if row is None:
+                return "in_progress", None
+            data = json.loads(row["response_json"])
+            if data.get("__status") == "in_progress":
+                if lease_seconds is not None and _is_stale(row["created_at"], now, lease_seconds):
+                    # Take over only if nobody has re-claimed the key since we read it.
+                    takeover = conn.execute(
+                        "UPDATE idempotency_keys SET created_at = ? WHERE key = ? AND created_at = ? "
+                        "AND response_json = ?",
+                        (now.isoformat(), key, row["created_at"], row["response_json"]),
+                    )
+                    if takeover.rowcount == 1:
+                        return "claimed", None
+                return "in_progress", None
+            return "done", data
 
     def complete_idempotent(self, key: str, response: Mapping[str, object]) -> None:
         with closing(self._connect()) as conn, conn:
@@ -572,7 +601,7 @@ class SqliteStore:
             conn.execute("DELETE FROM incidents")
             conn.execute("DELETE FROM idempotency_keys")
             conn.execute("DELETE FROM jobs")
-            conn.execute("DELETE FROM audit_log")
+            # audit_log is intentionally kept: a demo reset must not erase the audit trail.
             conn.execute("DELETE FROM platform_state")
             conn.execute(
                 "INSERT OR REPLACE INTO kill_switch (id, enabled, reason, updated_by, updated_at) "
