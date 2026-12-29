@@ -327,6 +327,6 @@ Inspect `telemetry_sources`, gaps, and `/api/obs/health` after reloading the sce
 
 ## Tech Stack & Attribution
 
-- **Backend:** [FastAPI](https://fastapi.tiangolo.com/) · [Uvicorn](https://www.uvicorn.org/) · [Pydantic](https://docs.pydantic.dev/) · [SQLAlchemy](https://www.sqlalchemy.org/) · [Alembic](https://alembic.sqlalchemy.org/) · [PyYAML](https://pyyaml.org/) · [httpx](https://www.python-httpx.org/) · [pytest](https://docs.pytest.org/) · [respx](https://lundberg.github.io/respx/) · [Ruff](https://docs.astral.sh/ruff/)
+- **Backend:** [FastAPI](https://fastapi.tiangolo.com/) · [Uvicorn](https://www.uvicorn.org/) · [Pydantic](https://docs.pydantic.dev/) · [PyYAML](https://pyyaml.org/) · [httpx](https://www.python-httpx.org/) · [pytest](https://docs.pytest.org/) · [respx](https://lundberg.github.io/respx/) · [Ruff](https://docs.astral.sh/ruff/)
 - **Frontend:** [React](https://react.dev/) · [Vite](https://vite.dev/) · [TypeScript](https://www.typescriptlang.org/) · [Tailwind CSS](https://tailwindcss.com/) · [TanStack React Query](https://tanstack.com/query) · [Lucide React](https://lucide.dev/) · [oxlint](https://oxc.rs/) · [Vitest](https://vitest.dev/)
 - **Optional Integrations:** [Ollama](https://ollama.com/) · [Groq](https://groq.com/) · [Google Gemini](https://ai.google.dev/) · [Turso](https://turso.tech/) · [Nginx](https://nginx.org/) · [Prometheus](https://prometheus.io/) · [Grafana Loki](https://grafana.com/oss/loki/) · [Grafana Tempo](https://grafana.com/oss/tempo/)
