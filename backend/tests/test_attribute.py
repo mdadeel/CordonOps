@@ -238,6 +238,19 @@ def test_narrative_citing_unknown_evidence_is_rejected(scenario_a: FixtureScenar
         propose_attribution(bundle, candidates, StubReasoning(cite=["SPN-Z7"]), mode=mode)
 
 
+def test_narrative_with_non_list_evidence_ids_is_rejected(scenario_a: FixtureScenario) -> None:
+    class StringCitingReasoning(StubReasoning):
+        def narrate(self, incident_context):  # type: ignore[no-untyped-def]
+            return {"narrative": "x", "evidence_ids": "SPN-A3"}
+
+    bundle = correlate(scenario_a.window, traces=FixtureTraces(scenario_a), logs=FixtureLogs(scenario_a),
+                       metrics=scenario_a.metrics, observations=scenario_a.observations)
+    mode = FailureMode("pool_overflow", "upstream_rq_pending_overflow", "UO")
+    candidates = rank_candidates([AttributionGroup("ledger-service", mode, scenario_a.window.end)], scenario_a.changes)
+    with pytest.raises(ValueError, match="must be a list"):
+        propose_attribution(bundle, candidates, StringCitingReasoning(), mode=mode)
+
+
 def test_attributed_requires_log_evidence(scenario_a: FixtureScenario) -> None:
     bundle = correlate(scenario_a.window, traces=FixtureTraces(scenario_a), logs=_NoLogs(),
                        metrics=scenario_a.metrics)
