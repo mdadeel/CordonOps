@@ -208,7 +208,9 @@ class FreeTierLLMReasoning(OllamaReasoning):
         else:
             resp = httpx.post(
                 f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent",
-                params={"key": self.api_key},
+                # Send the key as a header, never as a query parameter: httpx error messages
+                # include the full request URL, which would otherwise leak the key.
+                headers={"x-goog-api-key": self.api_key},
                 json={
                     "contents": [{"parts": [{"text": prompt}]}],
                     "generationConfig": {

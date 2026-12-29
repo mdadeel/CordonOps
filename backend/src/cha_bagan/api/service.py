@@ -198,6 +198,21 @@ def _available_scenarios() -> list[dict[str, str]]:
     return sorted(found.values(), key=lambda x: x["id"])
 
 
+def safe_error_summary(exc: BaseException) -> str:
+    """Describe a reasoning failure without raw exception text.
+
+    Incident payloads are readable by API clients, so this never includes ``str(exc)``:
+    httpx errors embed the request URL, and provider responses may echo request data.
+    Only the exception type plus the HTTP status or guardrail layer are kept.
+    """
+    name = type(exc).__name__
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"{name} (HTTP {exc.response.status_code})"
+    if isinstance(exc, GuardrailViolation):
+        return f"{name} ({exc.layer})"
+    return name
+
+
 class TelemetryConfigurationError(Exception):
     def __init__(self, invalid_ports: list[str]) -> None:
         self.invalid_ports = invalid_ports
@@ -572,7 +587,7 @@ def load_and_evaluate_scenario(
                 }
             )
     except (GuardrailViolation, httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
-        fallback_reason = f"{type(exc).__name__}: {exc}"
+        fallback_reason = safe_error_summary(exc)
         fallback = RulesReasoning()
         attribution = propose_attribution(
             bundle,
@@ -583,7 +598,7 @@ def load_and_evaluate_scenario(
         narration = fallback.narrate(
             {
                 "service": primary_svc_name,
-                "cause_summary": f"Guardrail fallback ({type(exc).__name__}): {exc}",
+                "cause_summary": f"Guardrail fallback ({fallback_reason})",
                 "evidence_ids": [ref.id for ref in attribution.evidence],
                 "gaps": [g.detail for g in bundle.gaps],
             }
