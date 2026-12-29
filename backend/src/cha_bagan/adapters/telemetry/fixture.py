@@ -68,18 +68,18 @@ class FixtureScenario:
         ]
         logs = [
             LogLine(
-                id=l["id"],
-                timestamp=_ts(l["timestamp"]),
-                service=l["service"],
-                level=l["level"],
-                message=l["message"],
-                trace_id=l.get("trace_id"),
-                response_flags=l.get("response_flags"),
-                upstream_cluster=l.get("upstream_cluster"),
-                request_id=l.get("request_id"),
-                reporter=l.get("reporter"),
+                id=entry["id"],
+                timestamp=_ts(entry["timestamp"]),
+                service=entry["service"],
+                level=entry["level"],
+                message=entry["message"],
+                trace_id=entry.get("trace_id"),
+                response_flags=entry.get("response_flags"),
+                upstream_cluster=entry.get("upstream_cluster"),
+                request_id=entry.get("request_id"),
+                reporter=entry.get("reporter"),
             )
-            for l in raw["log_lines"]
+            for entry in raw["log_lines"]
         ]
         spans = [
             TraceSpan(

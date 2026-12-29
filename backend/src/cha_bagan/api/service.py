@@ -609,7 +609,7 @@ def load_and_evaluate_scenario(
 
     known_evidence_ids = (
         [m.id for m in analysis_metrics]
-        + [l.id for l in analysis_logs]
+        + [log_line.id for log_line in analysis_logs]
         + [s.id for s in analysis_spans]
         + [c.id for c in scenario.changes]
     )
@@ -1530,7 +1530,7 @@ def evaluate_acceptance_scorecard() -> dict[str, Any]:
             sc_a = FixtureScenario.load(_find_fixture_file("A"))
             known_ids = (
                 [m.id for m in sc_a.metrics]
-                + [l.id for l in sc_a.logs]
+                + [log_line.id for log_line in sc_a.logs]
                 + [s.id for s in sc_a.spans]
                 + [c.id for c in sc_a.changes]
             )

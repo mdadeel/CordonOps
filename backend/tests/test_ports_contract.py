@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 
 import pytest
 
@@ -86,7 +86,7 @@ class DummyAudit:
 
 class DummyClock:
     def now(self) -> datetime:
-        return datetime.now()
+        return datetime.now(UTC)
 
     def sleep(self, seconds: float) -> None:
         return None

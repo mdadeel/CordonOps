@@ -65,7 +65,7 @@ def test_plus_six_converts_to_utc() -> None:
 
 def test_naive_datetime_is_rejected() -> None:
     with pytest.raises(ValueError, match="naive datetime"):
-        to_utc(datetime(2026, 12, 3, 2, 0))
+        to_utc(datetime(2026, 12, 3, 2, 0))  # noqa: DTZ001 - naive on purpose
 
 
 def test_every_record_constructs_from_scenario_a() -> None:
