@@ -14,6 +14,8 @@ from cha_bagan.core.alerts import AlertDeduplicator, AlertPayload, CorrelatedAle
 
 router = APIRouter()
 
+MAX_AUDIT_LOG_LIMIT = 500
+
 
 class ExecuteRequest(BaseModel):
     idempotency_key: str
@@ -212,6 +214,9 @@ def set_reasoning_adapter(
 
 @router.get("/audit-logs")
 def get_audit_logs(limit: int = 100, incident_id: str | None = None) -> dict[str, Any]:
+    # Clamp instead of rejecting so existing callers keep working; SQLite treats a
+    # negative LIMIT as "no limit", so an unclamped value could dump the whole log.
+    limit = max(1, min(limit, MAX_AUDIT_LOG_LIMIT))
     return {"events": service.get_store().all_audit_events(limit=limit, incident_id=incident_id)}
 
 
