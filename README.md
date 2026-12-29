@@ -85,7 +85,7 @@ flowchart LR
 ### Prerequisites
 
 - **Python** `3.11+`
-- **Node.js** `20+` & `npm`
+- **Node.js** `22.12+` (or `24+`) & `npm` — see `frontend/.nvmrc`
 - **Optional:** `Docker` (for live Prometheus/Loki/Tempo telemetry stack), `Nginx` (for multi-instance HA testing), `Ollama` (for local LLM reasoning)
 
 ### 1. Environment & Dependencies
@@ -114,14 +114,14 @@ Open three terminals from the repository root:
 
 ```bash
 # Terminal 1 — FastAPI server (http://localhost:8001)
-cd backend && ../.venv/bin/uvicorn cha_bagan.main:app --env-file ../.env --host 0.0.0.0 --port 8001 --reload
+cd backend && .venv/bin/uvicorn cha_bagan.main:app --env-file ../.env --host 0.0.0.0 --port 8001 --reload
 # (or simply: make api)
 
 # Terminal 2 — Outbox background worker
 make worker
 
 # Terminal 3 — Operator Console (http://localhost:5173)
-cd frontend && npm install && npm run dev
+cd frontend && npm ci && npm run dev
 ```
 
 <details>
@@ -147,14 +147,46 @@ npm run dev
 ### 3. Verify Installation
 
 ```bash
-# Backend unit, integration, and architecture boundary tests + linter
+# Backend unit, integration, and architecture boundary tests, linter, type check
 make test
 make lint
+make typecheck
 make arch-test
 
-# Frontend type-check, production build, lint, and tests
-cd frontend && npm run build && npm run lint && npm test
+# Frontend lint, type-check, tests, and production build
+make frontend-check
 ```
+
+---
+
+## Development
+
+### Checks (the same ones CI runs)
+
+| Area | Command (from the directory shown) | Tool |
+|---|---|---|
+| Backend lint | `backend/`: `ruff check .` | Ruff, pinned in `pyproject.toml`, rules in `[tool.ruff.lint]` |
+| Backend types | `backend/`: `mypy` | mypy, currently scoped to `src/cha_bagan/core` |
+| Backend tests | `backend/`: `pytest -q` | pytest + respx (includes `tests/architecture`) |
+| Frontend lint | `frontend/`: `npm run lint` | oxlint |
+| Frontend types | `frontend/`: `npm run typecheck` | `tsc -b` (strict) |
+| Frontend tests | `frontend/`: `npm test` | Vitest |
+| Frontend build | `frontend/`: `npm run build` | Vite |
+
+GitHub Actions runs these on every pull request and on pushes to `main`
+(`.github/workflows/ci.yml`; backend on Python 3.11, 3.12 and 3.13).
+`.github/workflows/security.yml` runs `pip-audit` and `npm audit` on PRs and weekly,
+and Dependabot proposes weekly dependency and Actions updates.
+
+### Secrets
+
+Copy `.env.example` to `.env` and fill in only what you need; `.env` is git-ignored.
+The app works fully offline with the default fixture adapters and `rules` reasoning, so
+no API key is required for development or tests. Provider keys (`GROQ_API_KEY`,
+`GEMINI_API_KEY`) are sent only in request headers and are never written to incident
+payloads or error messages.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the branch, commit and review workflow.
 
 ---
 
@@ -327,6 +359,6 @@ Inspect `telemetry_sources`, gaps, and `/api/obs/health` after reloading the sce
 
 ## Tech Stack & Attribution
 
-- **Backend:** [FastAPI](https://fastapi.tiangolo.com/) · [Uvicorn](https://www.uvicorn.org/) · [Pydantic](https://docs.pydantic.dev/) · [PyYAML](https://pyyaml.org/) · [httpx](https://www.python-httpx.org/) · [pytest](https://docs.pytest.org/) · [respx](https://lundberg.github.io/respx/) · [Ruff](https://docs.astral.sh/ruff/)
+- **Backend:** [FastAPI](https://fastapi.tiangolo.com/) · [Uvicorn](https://www.uvicorn.org/) · [Pydantic](https://docs.pydantic.dev/) · [PyYAML](https://pyyaml.org/) · [httpx](https://www.python-httpx.org/) · [pytest](https://docs.pytest.org/) · [respx](https://lundberg.github.io/respx/) · [Ruff](https://docs.astral.sh/ruff/) · [mypy](https://mypy-lang.org/)
 - **Frontend:** [React](https://react.dev/) · [Vite](https://vite.dev/) · [TypeScript](https://www.typescriptlang.org/) · [Tailwind CSS](https://tailwindcss.com/) · [TanStack React Query](https://tanstack.com/query) · [Lucide React](https://lucide.dev/) · [oxlint](https://oxc.rs/) · [Vitest](https://vitest.dev/)
 - **Optional Integrations:** [Ollama](https://ollama.com/) · [Groq](https://groq.com/) · [Google Gemini](https://ai.google.dev/) · [Turso](https://turso.tech/) · [Nginx](https://nginx.org/) · [Prometheus](https://prometheus.io/) · [Grafana Loki](https://grafana.com/oss/loki/) · [Grafana Tempo](https://grafana.com/oss/tempo/)
