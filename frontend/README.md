@@ -41,8 +41,9 @@ sandbox preview, opt in with environment variables:
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `VITE_DEV_HOST` | `localhost` | Interface to listen on, e.g. `0.0.0.0` |
-| `VITE_DEV_ALLOWED_HOSTS` | empty | Comma-separated extra allowed hosts, e.g. `.e2b.app` |
+| `CONSOLE_DEV_HOST` | `localhost` | Interface to listen on, e.g. `0.0.0.0` |
+| `CONSOLE_DEV_ALLOWED_HOSTS` | empty | Comma-separated extra allowed hosts, e.g. `.e2b.app` |
 
-These are read only by `vite.config.ts` at dev-server start; they are not exposed
-to the browser bundle.
+Set them in your shell when starting the dev server. They are read from
+`process.env` by `vite.config.ts` only; they deliberately do not use the `VITE_`
+prefix, so Vite never exposes them to the browser bundle.

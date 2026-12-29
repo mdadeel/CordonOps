@@ -40,7 +40,6 @@ target-version = "py311"
 # against naive datetimes (the domain requires timezone-aware UTC).
 select = ["E4", "E7", "E9", "F", "W", "DTZ"]
 
-
 [tool.mypy]
 # Start with the pure domain core; widen to adapters/ and api/ incrementally.
 python_version = "3.11"

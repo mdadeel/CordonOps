@@ -4,9 +4,9 @@ import { defineConfig } from 'vite'
 
 // The dev server listens on localhost only by default. To expose it on the LAN or
 // behind a sandbox preview proxy, opt in explicitly, for example:
-//   VITE_DEV_HOST=0.0.0.0 VITE_DEV_ALLOWED_HOSTS=.e2b.app npm run dev
-const devHost = process.env.VITE_DEV_HOST || 'localhost'
-const extraAllowedHosts = (process.env.VITE_DEV_ALLOWED_HOSTS ?? '')
+//   CONSOLE_DEV_HOST=0.0.0.0 CONSOLE_DEV_ALLOWED_HOSTS=.e2b.app npm run dev
+const devHost = process.env.CONSOLE_DEV_HOST || 'localhost'
+const extraAllowedHosts = (process.env.CONSOLE_DEV_ALLOWED_HOSTS ?? '')
   .split(',')
   .map((h) => h.trim())
   .filter(Boolean)
