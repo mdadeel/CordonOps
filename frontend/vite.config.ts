@@ -2,13 +2,21 @@ import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 
+// The dev server listens on localhost only by default. To expose it on the LAN or
+// behind a sandbox preview proxy, opt in explicitly, for example:
+//   VITE_DEV_HOST=0.0.0.0 VITE_DEV_ALLOWED_HOSTS=.e2b.app npm run dev
+const devHost = process.env.VITE_DEV_HOST || 'localhost'
+const extraAllowedHosts = (process.env.VITE_DEV_ALLOWED_HOSTS ?? '')
+  .split(',')
+  .map((h) => h.trim())
+  .filter(Boolean)
+
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   server: {
-    host: '0.0.0.0',
-    // Live previews are served from *.e2b.app hosts; without this Vite returns 403.
-    allowedHosts: ['.e2b.app', 'localhost'],
+    host: devHost,
+    allowedHosts: ['localhost', ...extraAllowedHosts],
     proxy: {
       '/api': {
         target: 'http://127.0.0.1:8001',

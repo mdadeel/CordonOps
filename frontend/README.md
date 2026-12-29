@@ -1,32 +1,48 @@
-# React + TypeScript + Vite
+# CordonOps console (frontend)
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+React 19 + TypeScript + Vite console for the CordonOps incident-response API.
+See the [root README](../README.md) for the product overview.
 
-Currently, two official plugins are available:
+## Requirements
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+- Node.js `^22.12.0 || ^24 || >=26` (see `.nvmrc`; `nvm use` picks it up)
+- npm (the lockfile is `package-lock.json`, so use `npm ci`)
 
-## React Compiler
+## Scripts
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+| Command | What it does |
+|---|---|
+| `npm ci` | Install the exact locked dependencies |
+| `npm run dev` | Vite dev server on http://localhost:5173 |
+| `npm run lint` | oxlint |
+| `npm run typecheck` | `tsc -b` over the app and the Vite config |
+| `npm test` | Vitest unit tests (`src/**/*.test.ts`) |
+| `npm run build` | Type-check and produce a production build in `dist/` |
+| `npm run preview` | Serve the production build locally |
 
-## Expanding the Oxlint configuration
+CI runs lint, typecheck, test and build on every pull request.
 
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `tsrs` and editing `.oxlintrc.json`:
+## Backend proxy
 
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
+In development, Vite proxies `/api`, `/health` and `/ready` to the backend at
+`http://127.0.0.1:8001` (see `vite.config.ts`). Start the API first, from `backend/`:
+
+```bash
+uvicorn cha_bagan.main:app --port 8001 --reload
 ```
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+If the API is unreachable, the console falls back to bundled sample data so the UI
+still renders.
+
+## Dev server host
+
+The dev server binds to `localhost` only. To reach it from another device or a
+sandbox preview, opt in with environment variables:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `VITE_DEV_HOST` | `localhost` | Interface to listen on, e.g. `0.0.0.0` |
+| `VITE_DEV_ALLOWED_HOSTS` | empty | Comma-separated extra allowed hosts, e.g. `.e2b.app` |
+
+These are read only by `vite.config.ts` at dev-server start; they are not exposed
+to the browser bundle.
