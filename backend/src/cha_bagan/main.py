@@ -166,16 +166,16 @@ def load_scenario(scenario_id: str) -> dict[str, object]:
         raise HTTPException(status_code=404, detail=f"Scenario {sid!r} not found")
 
     raw = json.loads(compact_path.read_text(encoding="utf-8"))
-    service = str(raw.get("service", "payments-api"))
+    service_name = str(raw.get("service", "payments-api"))
     incident_id = f"INC-{sid}-{uuid.uuid4().hex[:6]}"
     now = clock.now()
 
     store.save_incident(
         incident_id,
         sid,
-        service,
+        service_name,
         Status.DETECTED.value,
-        {"scenario": sid, "service": service, "blocked_by_guard": raw.get("blocked_by_guard")},
+        {"scenario": sid, "service": service_name, "blocked_by_guard": raw.get("blocked_by_guard")},
     )
     store.append(
         HistoryEvent(
@@ -189,7 +189,7 @@ def load_scenario(scenario_id: str) -> dict[str, object]:
             after={"status": Status.DETECTED.value},
         )
     )
-    job_id = store.enqueue("investigate", {"incident_id": incident_id, "service": service})
+    job_id = store.enqueue("investigate", {"incident_id": incident_id, "service": service_name})
     return {"incident_id": incident_id, "scenario_id": sid, "job_id": job_id, "status": Status.DETECTED.value}
 
 
