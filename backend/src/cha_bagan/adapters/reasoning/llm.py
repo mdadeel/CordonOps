@@ -110,11 +110,11 @@ class OllamaReasoning:
     def classify_failure_mode(
         self, logs: Sequence[LogLine], spans: Sequence[TraceSpan]
     ) -> dict[str, object]:
-        known = [l.id for l in logs] + [s.id for s in spans]
+        known = [log_line.id for log_line in logs] + [s.id for s in spans]
         prompt = (
             "Classify failure mode (UO, UH, UT, RL, genuine-5xx, insufficient) as JSON "
             "{failure_mode, confidence, evidence_ids, rationale}.\n"
-            f"Logs: {[{'id': l.id, 'msg': sanitise_untrusted_text(l.message)} for l in logs[:10]]}\n"
+            f"Logs: {[{'id': log_line.id, 'msg': sanitise_untrusted_text(log_line.message)} for log_line in logs[:10]]}\n"
             f"Spans: {[{'id': s.id, 'svc': s.service, 'err': s.error} for s in spans[:10]]}"
         )
         return self._call_ollama(prompt, FailureModeOutput, known)
@@ -208,7 +208,9 @@ class FreeTierLLMReasoning(OllamaReasoning):
         else:
             resp = httpx.post(
                 f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent",
-                params={"key": self.api_key},
+                # Send the key as a header, never as a query parameter: httpx error messages
+                # include the full request URL, which would otherwise leak the key.
+                headers={"x-goog-api-key": self.api_key},
                 json={
                     "contents": [{"parts": [{"text": prompt}]}],
                     "generationConfig": {

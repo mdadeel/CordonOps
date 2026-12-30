@@ -11,7 +11,7 @@ else
 	BIN := $(VENV)/bin
 endif
 
-.PHONY: setup test lint arch-test api worker frontend-dev frontend-build
+.PHONY: setup test lint typecheck arch-test api worker frontend-dev frontend-build frontend-check
 
 setup:
 	$(PY) -m venv $(VENV)
@@ -22,6 +22,9 @@ test:
 
 lint:
 	cd $(BACKEND) && $(patsubst $(BACKEND)/%,%,$(BIN))/ruff check .
+
+typecheck:
+	cd $(BACKEND) && $(patsubst $(BACKEND)/%,%,$(BIN))/mypy
 
 arch-test:
 	cd $(BACKEND) && $(patsubst $(BACKEND)/%,%,$(BIN))/pytest -q tests/architecture
@@ -37,3 +40,6 @@ frontend-dev:
 
 frontend-build:
 	cd frontend && npm run build
+
+frontend-check:
+	cd frontend && npm ci && npm run lint && npm run typecheck && npm test && npm run build

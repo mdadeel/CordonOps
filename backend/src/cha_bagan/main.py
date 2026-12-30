@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import uuid
 from pathlib import Path
@@ -23,6 +24,8 @@ from cha_bagan.core.lifecycle.state import Status
 from cha_bagan.obs.telemetry import SELF_TELEMETRY
 from cha_bagan.worker.loop import process_one_job
 
+logger = logging.getLogger(__name__)
+
 app = FastAPI(
     title="CordonOps",
     version="0.1.0",
@@ -38,7 +41,8 @@ _CORS_ORIGINS = [
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_CORS_ORIGINS,
-    allow_credentials=True,
+    # The console sends no cookies or HTTP auth, so credentialed CORS is not needed.
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -119,7 +123,9 @@ def health() -> dict[str, str]:
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(status_code=503, detail=f"Database unreachable: {exc}") from exc
+        # Details (which may include DB hostnames) go to the server log, not the response.
+        logger.warning("Health check: database unreachable (%s)", type(exc).__name__, exc_info=True)
+        raise HTTPException(status_code=503, detail="Database unreachable") from exc
     return {"status": "ok"}
 
 
@@ -129,7 +135,8 @@ def ready() -> dict[str, object]:
     try:
         db = store.ping()
     except Exception as exc:
-        raise HTTPException(status_code=503, detail=f"Database not ready: {exc}") from exc
+        logger.warning("Readiness check: database not ready (%s)", type(exc).__name__, exc_info=True)
+        raise HTTPException(status_code=503, detail="Database not ready") from exc
     telemetry = service.get_telemetry_readiness()
     return {
         "status": "ready",
@@ -159,16 +166,16 @@ def load_scenario(scenario_id: str) -> dict[str, object]:
         raise HTTPException(status_code=404, detail=f"Scenario {sid!r} not found")
 
     raw = json.loads(compact_path.read_text(encoding="utf-8"))
-    service = str(raw.get("service", "payments-api"))
+    service_name = str(raw.get("service", "payments-api"))
     incident_id = f"INC-{sid}-{uuid.uuid4().hex[:6]}"
     now = clock.now()
 
     store.save_incident(
         incident_id,
         sid,
-        service,
+        service_name,
         Status.DETECTED.value,
-        {"scenario": sid, "service": service, "blocked_by_guard": raw.get("blocked_by_guard")},
+        {"scenario": sid, "service": service_name, "blocked_by_guard": raw.get("blocked_by_guard")},
     )
     store.append(
         HistoryEvent(
@@ -182,7 +189,7 @@ def load_scenario(scenario_id: str) -> dict[str, object]:
             after={"status": Status.DETECTED.value},
         )
     )
-    job_id = store.enqueue("investigate", {"incident_id": incident_id, "service": service})
+    job_id = store.enqueue("investigate", {"incident_id": incident_id, "service": service_name})
     return {"incident_id": incident_id, "scenario_id": sid, "job_id": job_id, "status": Status.DETECTED.value}
 
 

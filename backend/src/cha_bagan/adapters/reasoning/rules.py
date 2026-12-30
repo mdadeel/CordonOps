@@ -20,7 +20,7 @@ class RulesReasoning:
                 "evidence_ids": [],
                 "rationale": "No logs or spans provided.",
             }
-        evidence_ids = [l.id for l in logs[:3]] + [s.id for s in spans[:3]]
+        evidence_ids = [log_line.id for log_line in logs[:3]] + [s.id for s in spans[:3]]
         for log in logs:
             msg = log.message.upper()
             for code in ("UO", "UH", "UT", "RL"):

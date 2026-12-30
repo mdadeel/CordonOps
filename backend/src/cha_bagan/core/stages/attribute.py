@@ -405,8 +405,10 @@ def propose_attribution(
     }
     payload = reasoning.narrate(context)
     cited = payload.get("evidence_ids", [])
+    if not isinstance(cited, (list, tuple, set, frozenset)):
+        raise ValueError("narrative evidence_ids must be a list")
     known = bundle.evidence_ids() | {rev.id}
-    unknown = sorted(set(cited) - known)
+    unknown = sorted(str(eid) for eid in set(cited) - known)
     if unknown:
         raise ValueError(f"narrative cites evidence not in the bundle: {unknown}")
     text = str(payload.get("summary") or payload.get("narrative") or "")

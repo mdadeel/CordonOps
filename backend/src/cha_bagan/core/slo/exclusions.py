@@ -255,7 +255,7 @@ def compute_merchant_slis(
         for m in metrics:
             if m.name != "payments_requests_total":
                 continue
-            merchant_id = m.labels.get("merchant")
+            merchant_id = m.labels.get("merchant") or ""
             if not merchant_id:
                 continue
             entry = buckets.setdefault(merchant_id, {"success": 0.0, "error": 0.0})
