@@ -232,7 +232,7 @@ export function ServiceTopology({
                 type="button"
                 onClick={() => setSelectedId(service.id)}
                 style={{ left: x, top: y, width: NODE_W, height: NODE_H }}
-                className={`absolute flex flex-col justify-between rounded-lg border p-2.5 text-left shadow-xs transition-all ${ring} ${
+                className={`absolute flex flex-col justify-between rounded-lg border p-2.5 text-left shadow-xs transition-[color,background-color,border-color,box-shadow,transform] ${ring} ${
                   !isRelated && activeSelected ? 'opacity-65 hover:opacity-100' : ''
                 }`}
               >
