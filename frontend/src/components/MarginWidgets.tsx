@@ -48,7 +48,7 @@ export function SloHeroCard({
         <div className="mt-4">
           <div className="h-3 w-full overflow-hidden rounded-full bg-secondary ring-1 ring-border/70">
             <div
-              className="h-full rounded-full transition-all"
+              className="h-full rounded-full transition-[color,background-color,border-color,box-shadow,transform]"
               style={{
                 width: `${fillPct}%`,
                 backgroundImage:
